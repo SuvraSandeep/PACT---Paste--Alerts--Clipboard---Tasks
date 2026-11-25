@@ -1,0 +1,136 @@
+import 'dart:io';
+
+import 'lan_diagnostic_service.dart';
+
+class LanNetworkOption {
+  const LanNetworkOption({required this.name, required this.address});
+
+  final String name;
+  final String address;
+
+  String get label => '$name · $address';
+}
+
+class LanDiscoveredPhone {
+  const LanDiscoveredPhone({required this.address, required this.code});
+
+  final String address;
+  final String code;
+}
+
+/// Bounded, user-started discovery for the temporary phone listener.
+/// It probes only PACT's test port on a selected private IPv4 /24 network.
+class LanDiscoveryService {
+  LanDiscoveryService(this._diagnostic);
+
+  final LanDiagnosticService _diagnostic;
+
+  Future<List<LanNetworkOption>> localNetworks() async {
+    final interfaces = await NetworkInterface.list(
+      type: InternetAddressType.IPv4,
+      includeLoopback: false,
+    );
+    final networks = <LanNetworkOption>[
+      for (final interface in interfaces)
+        for (final address in interface.addresses)
+          if (isPrivateIpv4(address.address))
+            LanNetworkOption(name: interface.name, address: address.address),
+    ];
+    networks.sort((a, b) {
+      final priority = _priority(a.name).compareTo(_priority(b.name));
+      return priority != 0 ? priority : a.label.compareTo(b.label);
+    });
+    return networks;
+  }
+
+  static int _priority(String name) {
+    final lower = name.toLowerCase();
+    if (lower.contains('wi-fi') ||
+        lower.contains('wifi') ||
+        lower.contains('wlan')) {
+      return 0;
+    }
+    if (lower.contains('ethernet')) return 1;
+    return 2;
+  }
+
+  static bool isPrivateIpv4(String address) {
+    final parts = address.split('.').map(int.tryParse).toList();
+    if (parts.length != 4 ||
+        parts.any((part) => part == null || part < 0 || part > 255)) {
+      return false;
+    }
+    final first = parts[0]!;
+    final second = parts[1]!;
+    return first == 10 ||
+        (first == 172 && second >= 16 && second <= 31) ||
+        (first == 192 && second == 168) ||
+        (first == 100 && second >= 64 && second <= 127);
+  }
+
+  static List<String> candidatesFor(String localAddress) {
+    if (!isPrivateIpv4(localAddress)) {
+      throw const FormatException('Choose a private Wi-Fi or hotspot address.');
+    }
+    final parts = localAddress.split('.');
+    final prefix = '${parts[0]}.${parts[1]}.${parts[2]}.';
+    return [
+      for (var host = 1; host <= 254; host++)
+        if ('$prefix$host' != localAddress) '$prefix$host',
+    ];
+  }
+
+  Future<List<LanDiscoveredPhone>> findOnNetwork(
+    String localAddress, {
+    bool Function()? isCancelled,
+    void Function(int checked, int total)? onProgress,
+    int maxConcurrent = 16,
+    Duration timeout = const Duration(milliseconds: 800),
+  }) async {
+    return findCandidates(
+      candidatesFor(localAddress),
+      isCancelled: isCancelled,
+      onProgress: onProgress,
+      maxConcurrent: maxConcurrent,
+      timeout: timeout,
+    );
+  }
+
+  Future<List<LanDiscoveredPhone>> findCandidates(
+    List<String> candidates, {
+    bool Function()? isCancelled,
+    void Function(int checked, int total)? onProgress,
+    int maxConcurrent = 16,
+    Duration timeout = const Duration(milliseconds: 800),
+  }) async {
+    if (maxConcurrent < 1 || maxConcurrent > 32) {
+      throw RangeError.range(maxConcurrent, 1, 32, 'maxConcurrent');
+    }
+    final found = <LanDiscoveredPhone>[];
+    var next = 0;
+    var checked = 0;
+
+    Future<void> worker() async {
+      while (next < candidates.length && !(isCancelled?.call() ?? false)) {
+        final address = candidates[next++];
+        try {
+          final code = await _diagnostic.connect(address, timeout: timeout);
+          found.add(LanDiscoveredPhone(address: address, code: code));
+        } catch (_) {
+          // An absent or incompatible listener is not a match.
+        }
+        checked++;
+        if (checked == candidates.length || checked % 8 == 0) {
+          onProgress?.call(checked, candidates.length);
+        }
+      }
+    }
+
+    await Future.wait([
+      for (var workerIndex = 0; workerIndex < maxConcurrent; workerIndex++)
+        worker(),
+    ]);
+    found.sort((a, b) => a.address.compareTo(b.address));
+    return found;
+  }
+}
