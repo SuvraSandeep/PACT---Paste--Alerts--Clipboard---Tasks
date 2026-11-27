@@ -1,0 +1,143 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../devices/lan_diagnostic_panel.dart';
+
+enum PactSection { inbox, tasks, devices, settings }
+
+extension on PactSection {
+  String get label => switch (this) {
+    PactSection.inbox => 'Inbox',
+    PactSection.tasks => 'Tasks',
+    PactSection.devices => 'Devices',
+    PactSection.settings => 'Settings',
+  };
+
+  IconData get icon => switch (this) {
+    PactSection.inbox => Icons.inbox_outlined,
+    PactSection.tasks => Icons.check_circle_outline,
+    PactSection.devices => Icons.devices_outlined,
+    PactSection.settings => Icons.settings_outlined,
+  };
+
+  IconData get selectedIcon => switch (this) {
+    PactSection.inbox => Icons.inbox,
+    PactSection.tasks => Icons.check_circle,
+    PactSection.devices => Icons.devices,
+    PactSection.settings => Icons.settings,
+  };
+
+  String get description => switch (this) {
+    PactSection.inbox => 'Your local inbox will live here.',
+    PactSection.tasks => 'Tasks and reminders will live here.',
+    PactSection.devices => 'Pairing and local sync will live here.',
+    PactSection.settings => 'Privacy and app settings will live here.',
+  };
+}
+
+class PactShell extends StatefulWidget {
+  const PactShell({super.key});
+
+  @override
+  State<PactShell> createState() => _PactShellState();
+}
+
+class _PactShellState extends State<PactShell> {
+  PactSection selectedSection = PactSection.inbox;
+
+  @override
+  Widget build(BuildContext context) {
+    final sections = PactSection.values;
+    final selectedIndex = sections.indexOf(selectedSection);
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final wide = constraints.maxWidth >= 720;
+        final content = selectedSection == PactSection.devices
+            ? const LanDiagnosticPanel()
+            : _SectionContent(section: selectedSection);
+
+        return Scaffold(
+          appBar: AppBar(title: const Text('PACT')),
+          body: wide
+              ? Row(
+                  children: [
+                    NavigationRail(
+                      selectedIndex: selectedIndex,
+                      labelType: NavigationRailLabelType.all,
+                      onDestinationSelected: (index) {
+                        setState(() => selectedSection = sections[index]);
+                      },
+                      destinations: [
+                        for (final section in sections)
+                          NavigationRailDestination(
+                            icon: Icon(section.icon),
+                            selectedIcon: Icon(section.selectedIcon),
+                            label: Text(section.label),
+                          ),
+                      ],
+                    ),
+                    const VerticalDivider(width: 1),
+                    Expanded(child: content),
+                  ],
+                )
+              : content,
+          bottomNavigationBar: wide
+              ? null
+              : NavigationBar(
+                  selectedIndex: selectedIndex,
+                  onDestinationSelected: (index) {
+                    setState(() => selectedSection = sections[index]);
+                  },
+                  destinations: [
+                    for (final section in sections)
+                      NavigationDestination(
+                        icon: Icon(section.icon),
+                        selectedIcon: Icon(section.selectedIcon),
+                        label: section.label,
+                      ),
+                  ],
+                ),
+        );
+      },
+    );
+  }
+}
+
+class _SectionContent extends StatelessWidget {
+  const _SectionContent({required this.section});
+
+  final PactSection section;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(section.selectedIcon, size: 48),
+              const SizedBox(height: 16),
+              Text(section.label, style: textTheme.headlineMedium),
+              const SizedBox(height: 8),
+              Text(
+                section.description,
+                style: textTheme.bodyLarge,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 20),
+              const Text(
+                'App shell only · No data is saved or synced yet',
+                textAlign: TextAlign.center,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
