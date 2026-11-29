@@ -1,0 +1,84 @@
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pact/data/local_item_repository.dart';
+import 'package:pact/sync/noise_lan_node.dart';
+
+void main() {
+  test(
+    'Noise pairing and encrypted two-way journal exchange on loopback',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'pact-noise-test-',
+      );
+      NoiseLanNode? first;
+      NoiseLanNode? second;
+      LocalItemRepository? firstRepo;
+      LocalItemRepository? secondRepo;
+      try {
+        firstRepo = await LocalItemRepository.openAt(
+          '${directory.path}${Platform.pathSeparator}first.sqlite',
+        );
+        secondRepo = await LocalItemRepository.openAt(
+          '${directory.path}${Platform.pathSeparator}second.sqlite',
+        );
+        first = await NoiseLanNode.open(
+          firstRepo,
+          testSeed: Uint8List.fromList(List.filled(32, 1)),
+        );
+        second = await NoiseLanNode.open(
+          secondRepo,
+          testSeed: Uint8List.fromList(List.filled(32, 2)),
+        );
+        final firstPort = await _freePort();
+        final secondPort = await _freePort();
+        await first.start('127.0.0.1', listenPort: firstPort);
+        await second.start('127.0.0.1', listenPort: secondPort);
+        final pending = first.pairRequests.first;
+        final code = await second.requestPairing(
+          '127.0.0.1',
+          first.peerId,
+          remotePort: firstPort,
+        );
+        final incoming = await pending;
+        expect(incoming.peerId, second.peerId);
+        expect(code.code, first.comparisonCode(second.peerId));
+        expect(incoming.code, code.code);
+        await firstRepo.trustVerifiedPeer(
+          second.peerId,
+          actorId: incoming.actorId,
+        );
+        await secondRepo.trustVerifiedPeer(first.peerId, actorId: code.actorId);
+        await firstRepo.createText('Phone item');
+        await secondRepo.createText('Laptop item');
+        expect(
+          await second.syncOnce(
+            '127.0.0.1',
+            first.peerId,
+            remotePort: firstPort,
+          ),
+          1,
+        );
+        expect((await firstRepo.listItems()).length, 2);
+        expect((await secondRepo.listItems()).length, 2);
+        expect(await firstRepo.acknowledgedLocalSequence(incoming.actorId), 1);
+        expect(await secondRepo.acknowledgedLocalSequence(code.actorId), 1);
+      } finally {
+        await first?.close();
+        await second?.close();
+        await firstRepo?.close();
+        await secondRepo?.close();
+        await directory.delete(recursive: true);
+      }
+    },
+    timeout: const Timeout(Duration(minutes: 1)),
+  );
+}
+
+Future<int> _freePort() async {
+  final listener = await ServerSocket.bind('127.0.0.1', 0);
+  final port = listener.port;
+  await listener.close();
+  return port;
+}
