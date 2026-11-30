@@ -1,0 +1,465 @@
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:pact/data/local_item_repository.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+void main() {
+  test('v3 install upgrades to v4 without losing active notes', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'pact-v3-bin-upgrade-',
+    );
+    final path = '${directory.path}${Platform.pathSeparator}items.sqlite';
+    try {
+      final original = await LocalItemRepository.openAt(path);
+      final saved = await original.createText('Keep through upgrade');
+      await original.close();
+      sqfliteFfiInit();
+      final legacy = await databaseFactoryFfi.openDatabase(path);
+      await legacy.execute('DROP TABLE recycle_bin');
+      await legacy.execute('DROP INDEX IF EXISTS recycle_bin_expiry');
+      await legacy.execute('PRAGMA user_version = 3');
+      await legacy.close();
+      final upgraded = await LocalItemRepository.openAt(path);
+      expect((await upgraded.listItems()).single.id, saved.id);
+      expect(await upgraded.listBin(), isEmpty);
+      await upgraded.delete(saved.id);
+      expect((await upgraded.listBin()).single.body, 'Keep through upgrade');
+      await upgraded.close();
+    } finally {
+      await directory.delete(recursive: true);
+    }
+  });
+  test('local bin survives restart, restores as a new synced note, and never reaches peer bin', () async {
+    final directory = await Directory.systemTemp.createTemp('pact-bin-test-');
+    try {
+      final aPath = '${directory.path}${Platform.pathSeparator}a.sqlite';
+      final bPath = '${directory.path}${Platform.pathSeparator}b.sqlite';
+      var a = await LocalItemRepository.openAt(aPath);
+      final b = await LocalItemRepository.openAt(bPath);
+      final actor = await a.localDeviceId();
+      await b.trustVerifiedPeer(actor);
+      final note = await a.createText('Recover my text');
+      await b.applyAuthenticatedChanges(actor, await a.localChangesAfter(0));
+      await a.delete(note.id);
+      final deletion = (await a.localChangesAfter(1)).single;
+      expect(deletion.snapshot['body'], '');
+      await b.applyAuthenticatedChanges(actor, [deletion]);
+      expect(await b.listBin(), isEmpty);
+      expect((await a.listBin()).single.body, 'Recover my text');
+      expect(
+        (await a.textInventory()).digest,
+        (await b.textInventory()).digest,
+      );
+      await a.close();
+      a = await LocalItemRepository.openAt(aPath);
+      expect((await a.listBin()).single.body, 'Recover my text');
+      final restored = await a.restoreFromBin(note.id);
+      expect(restored.id, isNot(note.id));
+      expect((await a.listItems()).single.body, 'Recover my text');
+      expect(await a.listBin(), isEmpty);
+      await b.applyAuthenticatedChanges(actor, await a.localChangesAfter(2));
+      expect((await b.listItems()).single.body, 'Recover my text');
+      expect(await b.listBin(), isEmpty);
+      await a.close();
+      await b.close();
+    } finally {
+      await directory.delete(recursive: true);
+    }
+  });
+
+  test(
+    'bin expires at 30 days and permanent delete affects only the local copy',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'pact-bin-expiry-',
+      );
+      try {
+        final repository = await LocalItemRepository.openAt(
+          '${directory.path}${Platform.pathSeparator}items.sqlite',
+        );
+        final first = await repository.createText('First');
+        await repository.delete(first.id);
+        final deletion = (await repository.listBin()).single.deletedAt;
+        await repository.purgeExpiredBin(
+          now: deletion.add(const Duration(days: 29)),
+        );
+        expect((await repository.listBin()).length, 1);
+        await repository.purgeExpiredBin(
+          now: deletion.add(const Duration(days: 30)),
+        );
+        expect(await repository.listBin(), isEmpty);
+        final second = await repository.createText('Second');
+        await repository.delete(second.id);
+        await repository.deleteForever(second.id);
+        expect(await repository.listBin(), isEmpty);
+        expect((await repository.localChangesAfter(0)).length, 4);
+        final third = await repository.createText('Third');
+        final fourth = await repository.createText('Fourth');
+        await repository.delete(third.id);
+        await repository.delete(fourth.id);
+        expect(await repository.restoreAllFromBin(), 2);
+        expect(await repository.listBin(), isEmpty);
+        expect(
+          (await repository.listItems()).map((item) => item.body).toSet(),
+          {'Third', 'Fourth'},
+        );
+        await repository.close();
+      } finally {
+        await directory.delete(recursive: true);
+      }
+    },
+  );
+  test('text survives restart; search, pin, and deletion persist', () async {
+    final directory = await Directory.systemTemp.createTemp('pact-inbox-test-');
+    final path = '${directory.path}${Platform.pathSeparator}items.sqlite';
+    try {
+      var repository = await LocalItemRepository.openAt(path);
+      final first = await repository.createText('A saved thought');
+      await repository.createText('Another item');
+      expect((await repository.listItems()).length, 2);
+      expect((await repository.listItems(query: 'SAVED')).single.id, first.id);
+      await repository.setPinned(first.id, pinned: true);
+      await repository.close();
+
+      repository = await LocalItemRepository.openAt(path);
+      final reopened = await repository.listItems();
+      expect(reopened.first.id, first.id);
+      expect(reopened.first.isPinned, isTrue);
+      await repository.delete(first.id);
+      expect((await repository.listItems()).length, 1);
+      await repository.close();
+    } finally {
+      await directory.delete(recursive: true);
+    }
+  });
+
+  test('blank and oversized text never enter the database', () async {
+    final directory = await Directory.systemTemp.createTemp('pact-input-test-');
+    try {
+      final repository = await LocalItemRepository.openAt(
+        '${directory.path}${Platform.pathSeparator}items.sqlite',
+      );
+      await expectLater(repository.createText('  '), throwsArgumentError);
+      await expectLater(
+        repository.createText('x' * (LocalItemRepository.maxBodyLength + 1)),
+        throwsArgumentError,
+      );
+      expect(await repository.listItems(), isEmpty);
+      await repository.close();
+    } finally {
+      await directory.delete(recursive: true);
+    }
+  });
+
+  test(
+    'note edits are journaled and invalid edits leave content intact',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'pact-edit-test-',
+      );
+      try {
+        final repository = await LocalItemRepository.openAt(
+          '${directory.path}${Platform.pathSeparator}items.sqlite',
+        );
+        final item = await repository.createText('Original note');
+        final before = await repository.textInventory();
+        await repository.updateText(item.id, 'Edited note');
+        expect((await repository.listItems()).single.body, 'Edited note');
+        expect((await repository.localChangesAfter(0)).length, 2);
+        expect((await repository.textInventory()).digest, isNot(before.digest));
+        await expectLater(
+          repository.updateText(item.id, '   '),
+          throwsArgumentError,
+        );
+        expect((await repository.localChangesAfter(0)).length, 2);
+        expect((await repository.listItems()).single.body, 'Edited note');
+        await repository.close();
+      } finally {
+        await directory.delete(recursive: true);
+      }
+    },
+  );
+
+  test(
+    'change journal survives restart and failed edits add nothing',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'pact-journal-test-',
+      );
+      final path = '${directory.path}${Platform.pathSeparator}items.sqlite';
+      try {
+        var repository = await LocalItemRepository.openAt(path);
+        final deviceId = await repository.localDeviceId();
+        final item = await repository.createText('Sync me later');
+        await repository.setPinned(item.id, pinned: true);
+        await expectLater(
+          repository.setPinned('missing-item', pinned: true),
+          throwsStateError,
+        );
+        await repository.delete(item.id);
+        await repository.close();
+
+        repository = await LocalItemRepository.openAt(path);
+        expect(await repository.localDeviceId(), deviceId);
+        final changes = await repository.localChangesAfter(0);
+        expect(changes.map((change) => change.sequence), [1, 2, 3]);
+        expect(changes.map((change) => change.action), [
+          'upsert',
+          'upsert',
+          'delete',
+        ]);
+        expect(changes.every((change) => change.actorId == deviceId), isTrue);
+        expect(changes.every((change) => change.itemId == item.id), isTrue);
+        expect(changes.first.snapshot['body'], 'Sync me later');
+        expect(changes[1].snapshot['is_pinned'], 1);
+        expect(changes.last.snapshot['deleted_at'], isA<int>());
+        expect((await repository.localChangesAfter(1)).length, 2);
+        expect(await repository.listItems(), isEmpty);
+        await repository.close();
+      } finally {
+        await directory.delete(recursive: true);
+      }
+    },
+  );
+
+  test('v1 database upgrades with one replayable snapshot per item', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'pact-upgrade-test-',
+    );
+    final path = '${directory.path}${Platform.pathSeparator}items.sqlite';
+    try {
+      sqfliteFfiInit();
+      final legacy = await databaseFactoryFfi.openDatabase(
+        path,
+        options: OpenDatabaseOptions(
+          version: 1,
+          onCreate: (database, _) async {
+            await database.execute('''
+              CREATE TABLE items (
+                id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                body TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                deleted_at INTEGER,
+                is_pinned INTEGER NOT NULL DEFAULT 0
+              )
+            ''');
+            await database.insert('items', {
+              'id': 'legacy-1',
+              'kind': 'text',
+              'body': 'Keep this item',
+              'created_at': 1000,
+              'updated_at': 1000,
+              'is_pinned': 1,
+            });
+            await database.insert('items', {
+              'id': 'legacy-2',
+              'kind': 'text',
+              'body': 'Deleted earlier',
+              'created_at': 2000,
+              'updated_at': 3000,
+              'deleted_at': 3000,
+              'is_pinned': 0,
+            });
+          },
+        ),
+      );
+      await legacy.close();
+
+      var repository = await LocalItemRepository.openAt(path);
+      expect((await repository.listItems()).single.body, 'Keep this item');
+      var changes = await repository.localChangesAfter(0);
+      expect(changes.map((change) => change.sequence), [1, 2]);
+      expect(changes.map((change) => change.action), ['upsert', 'delete']);
+      expect(changes.last.snapshot['deleted_at'], 3000);
+      await repository.close();
+
+      repository = await LocalItemRepository.openAt(path);
+      changes = await repository.localChangesAfter(0);
+      expect(changes.length, 2);
+      await repository.close();
+    } finally {
+      await directory.delete(recursive: true);
+    }
+  });
+
+  test(
+    'two stores replay, retry, delete, and acknowledge after restart',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'pact-replica-test-',
+      );
+      try {
+        final firstPath =
+            '${directory.path}${Platform.pathSeparator}first.sqlite';
+        final secondPath =
+            '${directory.path}${Platform.pathSeparator}second.sqlite';
+        var first = await LocalItemRepository.openAt(firstPath);
+        var second = await LocalItemRepository.openAt(secondPath);
+        final firstId = await first.localDeviceId();
+        final secondId = await second.localDeviceId();
+        await first.trustVerifiedPeer(secondId);
+        await second.trustVerifiedPeer(firstId);
+        final item = await first.createText('From Android');
+        final sent = await first.localChangesAfter(0);
+        expect(await second.applyAuthenticatedChanges(firstId, sent), 1);
+        expect((await second.listItems()).single.body, 'From Android');
+        expect(await second.applyAuthenticatedChanges(firstId, sent), 1);
+        expect((await second.listItems()).length, 1);
+        await first.recordAuthenticatedAcknowledgment(secondId, 1);
+        await second.close();
+        second = await LocalItemRepository.openAt(secondPath);
+        expect(await second.receivedSequence(firstId), 1);
+        expect(await first.acknowledgedLocalSequence(secondId), 1);
+        await second.createText('From Windows');
+        expect(
+          await first.applyAuthenticatedChanges(
+            secondId,
+            await second.localChangesAfter(0),
+          ),
+          1,
+        );
+        expect((await first.listItems()).length, 2);
+        await first.delete(item.id);
+        expect(
+          await second.applyAuthenticatedChanges(
+            firstId,
+            await first.localChangesAfter(1),
+          ),
+          2,
+        );
+        expect((await second.listItems()).single.body, 'From Windows');
+        await expectLater(
+          second.trustVerifiedPeer(firstId, actorId: 'changed-actor'),
+          throwsStateError,
+        );
+        await second.revokePeer(firstId);
+        expect(await second.isTrustedPeer(firstId), isFalse);
+        await expectLater(
+          second.applyAuthenticatedChanges(firstId, sent),
+          throwsStateError,
+        );
+        await second.trustVerifiedPeer(firstId);
+        expect(await second.receivedSequence(firstId), 2);
+        expect(await second.applyAuthenticatedChanges(firstId, sent), 2);
+        await first.close();
+        await second.close();
+      } finally {
+        await directory.delete(recursive: true);
+      }
+    },
+  );
+
+  test('gap and invalid payload roll back the whole batch', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'pact-reject-test-',
+    );
+    try {
+      final sender = await LocalItemRepository.openAt(
+        '${directory.path}${Platform.pathSeparator}sender.sqlite',
+      );
+      final receiver = await LocalItemRepository.openAt(
+        '${directory.path}${Platform.pathSeparator}receiver.sqlite',
+      );
+      final actor = await sender.localDeviceId();
+      await receiver.trustVerifiedPeer(actor);
+      await sender.trustVerifiedPeer(actor);
+      await sender.createText('Good');
+      await sender.createText('Second');
+      final changes = await sender.localChangesAfter(0);
+      await expectLater(
+        receiver.applyAuthenticatedChanges(actor, [changes[1]]),
+        throwsStateError,
+      );
+      expect(await receiver.receivedSequence(actor), 0);
+      final invalid = LocalChange(
+        actorId: actor,
+        sequence: 2,
+        itemId: changes[1].itemId,
+        action: 'upsert',
+        snapshot: {...changes[1].snapshot, 'body': 'x' * 20001},
+      );
+      await expectLater(
+        receiver.applyAuthenticatedChanges(actor, [changes[0], invalid]),
+        throwsFormatException,
+      );
+      expect(await receiver.listItems(), isEmpty);
+      expect(await receiver.receivedSequence(actor), 0);
+      await expectLater(
+        receiver.applyAuthenticatedChanges('impostor', changes),
+        throwsFormatException,
+      );
+      await expectLater(
+        sender.recordAuthenticatedAcknowledgment(actor, 3),
+        throwsStateError,
+      );
+      await sender.close();
+      await receiver.close();
+    } finally {
+      await directory.delete(recursive: true);
+    }
+  });
+
+  test('v2 journal upgrades to v3 without losing an existing item', () async {
+    final directory = await Directory.systemTemp.createTemp('pact-v2-upgrade-');
+    final path = '${directory.path}${Platform.pathSeparator}items.sqlite';
+    try {
+      sqfliteFfiInit();
+      final legacy = await databaseFactoryFfi.openDatabase(
+        path,
+        options: OpenDatabaseOptions(
+          version: 2,
+          onCreate: (database, _) async {
+            await database.execute('''CREATE TABLE items (
+          id TEXT PRIMARY KEY, kind TEXT NOT NULL, body TEXT NOT NULL,
+          created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+          deleted_at INTEGER, is_pinned INTEGER NOT NULL DEFAULT 0)''');
+            await database.execute('''CREATE TABLE local_identity (
+          singleton INTEGER PRIMARY KEY, device_id TEXT NOT NULL,
+          next_seq INTEGER NOT NULL)''');
+            await database.execute('''CREATE TABLE local_operations (
+          actor_id TEXT NOT NULL, actor_seq INTEGER NOT NULL,
+          entity_id TEXT NOT NULL, action TEXT NOT NULL,
+          snapshot_json TEXT NOT NULL, created_at INTEGER NOT NULL,
+          PRIMARY KEY(actor_id, actor_seq))''');
+            await database.insert('local_identity', {
+              'singleton': 1,
+              'device_id': 'old-actor',
+              'next_seq': 2,
+            });
+            await database.insert('items', {
+              'id': 'old-item',
+              'kind': 'text',
+              'body': 'Keep v2 data',
+              'created_at': 1,
+              'updated_at': 1,
+              'is_pinned': 0,
+            });
+            await database.insert('local_operations', {
+              'actor_id': 'old-actor',
+              'actor_seq': 1,
+              'entity_id': 'old-item',
+              'action': 'upsert',
+              'snapshot_json':
+                  '{"schema":1,"id":"old-item","kind":"text",'
+                  '"body":"Keep v2 data","created_at":1,"updated_at":1,'
+                  '"deleted_at":null,"is_pinned":0}',
+              'created_at': 1,
+            });
+          },
+        ),
+      );
+      await legacy.close();
+      final upgraded = await LocalItemRepository.openAt(path);
+      expect((await upgraded.listItems()).single.body, 'Keep v2 data');
+      expect((await upgraded.localChangesAfter(0)).single.sequence, 1);
+      await upgraded.createText('Another');
+      expect((await upgraded.localChangesAfter(0)).length, 2);
+      await upgraded.close();
+    } finally {
+      await directory.delete(recursive: true);
+    }
+  });
+}
