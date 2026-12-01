@@ -1,0 +1,1214 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+
+import 'package:crypto/crypto.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
+
+class LocalItem {
+  const LocalItem({
+    required this.id,
+    required this.body,
+    required this.createdAt,
+    required this.isPinned,
+  });
+
+  final String id;
+  final String body;
+  final DateTime createdAt;
+  final bool isPinned;
+  bool get isConflictCopy => id.startsWith('conflict-');
+
+  factory LocalItem.fromRow(Map<String, Object?> row) => LocalItem(
+    id: row['id'] as String,
+    body: row['body'] as String,
+    createdAt: DateTime.fromMillisecondsSinceEpoch(
+      row['created_at'] as int,
+      isUtc: true,
+    ),
+    isPinned: row['is_pinned'] == 1,
+  );
+}
+
+class PeerNoteSnapshot {
+  const PeerNoteSnapshot({
+    required this.peerId,
+    required this.verifiedAt,
+    required this.digest,
+    required this.notes,
+  });
+
+  final String peerId;
+  final DateTime verifiedAt;
+  final String digest;
+  final List<LocalItem> notes;
+}
+
+class BinnedItem {
+  const BinnedItem({
+    required this.id,
+    required this.body,
+    required this.createdAt,
+    required this.deletedAt,
+    required this.isPinned,
+  });
+  final String id;
+  final String body;
+  final DateTime createdAt;
+  final DateTime deletedAt;
+  final bool isPinned;
+
+  factory BinnedItem.fromRow(Map<String, Object?> row) => BinnedItem(
+    id: row['id'] as String,
+    body: row['body'] as String,
+    createdAt: DateTime.fromMillisecondsSinceEpoch(
+      row['created_at'] as int,
+      isUtc: true,
+    ),
+    deletedAt: DateTime.fromMillisecondsSinceEpoch(
+      row['deleted_at'] as int,
+      isUtc: true,
+    ),
+    isPinned: row['is_pinned'] == 1,
+  );
+}
+
+/// An immutable local change waiting to be reconciled with a trusted peer.
+/// This journal is not a delivery receipt or an authenticated transport.
+class LocalChange {
+  const LocalChange({
+    required this.actorId,
+    required this.sequence,
+    required this.itemId,
+    required this.action,
+    required this.snapshot,
+  });
+
+  final String actorId;
+  final int sequence;
+  final String itemId;
+  final String action;
+  final Map<String, Object?> snapshot;
+
+  factory LocalChange.fromRow(Map<String, Object?> row) => LocalChange(
+    actorId: row['actor_id'] as String,
+    sequence: row['actor_seq'] as int,
+    itemId: row['entity_id'] as String,
+    action: row['action'] as String,
+    snapshot: Map<String, Object?>.from(
+      jsonDecode(row['snapshot_json'] as String) as Map,
+    ),
+  );
+}
+
+abstract interface class ItemStore {
+  Future<List<LocalItem>> listItems({String query = ''});
+  Future<LocalItem> createText(String body);
+  Future<void> updateText(String id, String body);
+  Future<void> setPinned(String id, {required bool pinned});
+  Future<void> delete(String id);
+  Future<List<BinnedItem>> listBin({String query = ''});
+  Future<LocalItem> restoreFromBin(String id);
+  Future<int> restoreAllFromBin();
+  Future<void> deleteForever(String id);
+  Future<void> emptyBin();
+  Future<void> close();
+}
+
+class LocalItemRepository implements ItemStore {
+  LocalItemRepository._(this._database);
+
+  static const maxBodyLength = 20000;
+  static const schemaVersion = 6;
+  static const binRetention = Duration(days: 30);
+  static const _databaseName = 'pact.sqlite';
+  final Database _database;
+
+  static Future<LocalItemRepository> openDefault() async {
+    final directory = await getApplicationSupportDirectory();
+    await directory.create(recursive: true);
+    return openAt('${directory.path}${Platform.pathSeparator}$_databaseName');
+  }
+
+  static Future<LocalItemRepository> openAt(String path) async {
+    sqfliteFfiInit();
+    final database = await databaseFactoryFfi.openDatabase(
+      path,
+      options: OpenDatabaseOptions(
+        version: schemaVersion,
+        onConfigure: (database) async {
+          await database.execute('PRAGMA foreign_keys = ON');
+        },
+        onCreate: (database, version) async {
+          await database.execute('''
+            CREATE TABLE items (
+              id TEXT PRIMARY KEY,
+              kind TEXT NOT NULL CHECK(kind = 'text'),
+              body TEXT NOT NULL,
+              created_at INTEGER NOT NULL,
+              updated_at INTEGER NOT NULL,
+              deleted_at INTEGER,
+              is_pinned INTEGER NOT NULL DEFAULT 0 CHECK(is_pinned IN (0, 1))
+            )
+          ''');
+          await database.execute('''
+            CREATE INDEX items_inbox_order
+            ON items(deleted_at, is_pinned, created_at)
+          ''');
+          await _createJournalSchema(database);
+          await _createReplicationSchema(database);
+          await _createBinSchema(database);
+          await _createPeerSnapshotSchema(database);
+          await _createBackupSchema(database);
+        },
+        onUpgrade: (database, oldVersion, newVersion) async {
+          if (oldVersion < 2) {
+            await _createJournalSchema(database);
+            await _createReplicationSchema(database);
+            final legacy = await database.query(
+              'items',
+              orderBy: 'created_at ASC, id ASC',
+            );
+            for (final item in legacy) {
+              await _appendSnapshot(
+                database,
+                item['id'] as String,
+                item['deleted_at'] == null ? 'upsert' : 'delete',
+                legacy: true,
+              );
+            }
+          }
+          if (oldVersion < 3) {
+            if (oldVersion >= 2) await _createReplicationSchema(database);
+            final identity = (await database.query(
+              'local_identity',
+              limit: 1,
+            )).single;
+            final last = await database.rawQuery('''
+              SELECT entity_id, MAX(actor_seq) AS actor_seq
+              FROM local_operations GROUP BY entity_id
+            ''');
+            for (final row in last) {
+              await database.update(
+                'items',
+                {
+                  'last_actor': identity['device_id'],
+                  'last_seq': row['actor_seq'],
+                },
+                where: 'id = ?',
+                whereArgs: [row['entity_id']],
+              );
+            }
+          }
+          if (oldVersion < 4) {
+            await _createBinSchema(database);
+            // Pre-v4 deletions had no reliable origin marker. Do not invent
+            // recoverable copies for deletions received from another device.
+          }
+          if (oldVersion < 5) await _createPeerSnapshotSchema(database);
+          if (oldVersion < 6) await _createBackupSchema(database);
+        },
+      ),
+    );
+    final repository = LocalItemRepository._(database);
+    await repository.purgeExpiredBin();
+    return repository;
+  }
+
+  static Future<void> _createBinSchema(DatabaseExecutor executor) async {
+    await executor.execute('''
+      CREATE TABLE recycle_bin (
+        id TEXT PRIMARY KEY, body TEXT NOT NULL, created_at INTEGER NOT NULL,
+        deleted_at INTEGER NOT NULL, is_pinned INTEGER NOT NULL
+      )
+    ''');
+    await executor.execute(
+      'CREATE INDEX recycle_bin_expiry ON recycle_bin(deleted_at)',
+    );
+  }
+
+  static Future<void> _createBackupSchema(DatabaseExecutor executor) async {
+    await executor.execute('''
+      CREATE TABLE imported_backups (
+        archive_id TEXT PRIMARY KEY,
+        imported_at INTEGER NOT NULL
+      )
+    ''');
+  }
+
+  /// Exports note content only. Device identity, trust, and sync history stay
+  /// on this device; restored notes receive new IDs and local journal entries.
+  Future<Map<String, Object?>> backupSnapshot() async {
+    await purgeExpiredBin();
+    return _database.transaction((transaction) async {
+      final active = await transaction.query(
+        'items',
+        columns: ['body', 'created_at', 'is_pinned'],
+        where: 'deleted_at IS NULL',
+        orderBy: 'created_at ASC, id ASC',
+      );
+      final bin = await transaction.query(
+        'recycle_bin',
+        columns: ['body', 'created_at', 'deleted_at', 'is_pinned'],
+        orderBy: 'deleted_at ASC, id ASC',
+      );
+      return <String, Object?>{'notes': active, 'bin': bin};
+    });
+  }
+
+  /// A validated archive is merged atomically. Reimporting the same archive
+  /// is a no-op, and no old peer identity or trust is activated.
+  Future<int> restoreBackupSnapshot(
+    String archiveId,
+    List<Map<String, Object?>> notes,
+    List<Map<String, Object?>> bin,
+  ) async {
+    if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(archiveId)) {
+      throw const FormatException('Invalid backup identifier.');
+    }
+    return _database.transaction((transaction) async {
+      final prior = await transaction.query(
+        'imported_backups',
+        where: 'archive_id = ?',
+        whereArgs: [archiveId],
+        limit: 1,
+      );
+      if (prior.isNotEmpty) return 0;
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      for (final note in notes) {
+        final id = _newId();
+        await transaction.insert('items', {
+          'id': id,
+          'kind': 'text',
+          'body': note['body'],
+          'created_at': note['created_at'],
+          'updated_at': now,
+          'is_pinned': note['is_pinned'],
+        });
+        await _appendSnapshot(transaction, id, 'upsert');
+      }
+      final cutoff = now - binRetention.inMilliseconds;
+      var binImported = 0;
+      for (final note in bin) {
+        final deletedAt = note['deleted_at'] as int;
+        if (deletedAt <= cutoff) continue;
+        await transaction.insert('recycle_bin', {
+          'id': _newId(),
+          'body': note['body'],
+          'created_at': note['created_at'],
+          'deleted_at': deletedAt,
+          'is_pinned': note['is_pinned'],
+        });
+        binImported++;
+      }
+      await transaction.insert('imported_backups', {
+        'archive_id': archiveId,
+        'imported_at': now,
+      });
+      return notes.length + binImported;
+    });
+  }
+
+  static Future<void> _createPeerSnapshotSchema(
+    DatabaseExecutor executor,
+  ) async {
+    await executor.execute('''
+      CREATE TABLE peer_snapshot_state (
+        peer_id TEXT PRIMARY KEY,
+        verified_at INTEGER NOT NULL,
+        digest TEXT NOT NULL
+      )
+    ''');
+    await executor.execute('''
+      CREATE TABLE peer_note_snapshots (
+        peer_id TEXT NOT NULL,
+        id TEXT NOT NULL,
+        body TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        is_pinned INTEGER NOT NULL,
+        PRIMARY KEY(peer_id, id),
+        FOREIGN KEY(peer_id) REFERENCES peer_snapshot_state(peer_id)
+          ON DELETE CASCADE
+      )
+    ''');
+  }
+
+  static Future<void> _createJournalSchema(DatabaseExecutor executor) async {
+    await executor.execute('''
+      CREATE TABLE local_identity (
+        singleton INTEGER PRIMARY KEY CHECK(singleton = 1),
+        device_id TEXT NOT NULL,
+        next_seq INTEGER NOT NULL CHECK(next_seq > 0)
+      )
+    ''');
+    await executor.insert('local_identity', {
+      'singleton': 1,
+      'device_id': _newId(),
+      'next_seq': 1,
+    });
+    await executor.execute('''
+      CREATE TABLE local_operations (
+        actor_id TEXT NOT NULL,
+        actor_seq INTEGER NOT NULL CHECK(actor_seq > 0),
+        entity_id TEXT NOT NULL,
+        action TEXT NOT NULL CHECK(action IN ('upsert', 'delete')),
+        snapshot_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY(actor_id, actor_seq)
+      )
+    ''');
+    await executor.execute('''
+      CREATE INDEX local_operations_entity
+      ON local_operations(entity_id, actor_seq)
+    ''');
+  }
+
+  static Future<void> _createReplicationSchema(
+    DatabaseExecutor executor,
+  ) async {
+    await executor.execute('ALTER TABLE items ADD COLUMN last_actor TEXT');
+    await executor.execute('ALTER TABLE items ADD COLUMN last_seq INTEGER');
+    await executor.execute('''
+      CREATE TABLE peer_progress (
+        peer_id TEXT PRIMARY KEY,
+        received_seq INTEGER NOT NULL DEFAULT 0 CHECK(received_seq >= 0),
+        acknowledged_local_seq INTEGER NOT NULL DEFAULT 0
+          CHECK(acknowledged_local_seq >= 0)
+      )
+    ''');
+    await executor.execute('''
+      CREATE TABLE received_operations (
+        actor_id TEXT NOT NULL,
+        actor_seq INTEGER NOT NULL CHECK(actor_seq > 0),
+        entity_id TEXT NOT NULL,
+        action TEXT NOT NULL CHECK(action IN ('upsert', 'delete')),
+        snapshot_json TEXT NOT NULL,
+        PRIMARY KEY(actor_id, actor_seq)
+      )
+    ''');
+    await executor.execute('''
+      CREATE TABLE trusted_peers (
+        peer_id TEXT PRIMARY KEY,
+        actor_id TEXT NOT NULL UNIQUE,
+        added_at INTEGER NOT NULL
+      )
+    ''');
+  }
+
+  static Future<void> _appendSnapshot(
+    DatabaseExecutor executor,
+    String id,
+    String action, {
+    bool legacy = false,
+  }) async {
+    final identity = (await executor.query('local_identity', limit: 1)).single;
+    final item = (await executor.query(
+      'items',
+      where: 'id = ?',
+      whereArgs: [id],
+      limit: 1,
+    )).single;
+    final sequence = identity['next_seq'] as int;
+    final snapshot = <String, Object?>{
+      'schema': legacy ? 1 : 2,
+      'id': item['id'],
+      'kind': item['kind'],
+      'body': action == 'delete' ? '' : item['body'],
+      'created_at': item['created_at'],
+      'updated_at': item['updated_at'],
+      'deleted_at': item['deleted_at'],
+      'is_pinned': item['is_pinned'],
+      if (!legacy) 'base_actor': item['last_actor'],
+      if (!legacy) 'base_seq': item['last_seq'],
+    };
+    await executor.insert('local_operations', {
+      'actor_id': identity['device_id'],
+      'actor_seq': sequence,
+      'entity_id': id,
+      'action': action,
+      'snapshot_json': jsonEncode(snapshot),
+      'created_at': DateTime.now().toUtc().millisecondsSinceEpoch,
+    });
+    await executor.update('local_identity', {
+      'next_seq': sequence + 1,
+    }, where: 'singleton = 1');
+    await executor.update(
+      'items',
+      {'last_actor': identity['device_id'], 'last_seq': sequence},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  /// Only the authenticated sync coordinator may call this after verifying the
+  /// transport peer identity. The database validates sequence and payloads.
+  /// The returned sequence is safe to acknowledge after this transaction ends.
+  Future<int> applyAuthenticatedChanges(
+    String peerId,
+    List<LocalChange> changes,
+  ) async {
+    if (peerId.isEmpty || peerId.length > 256 || changes.length > 100) {
+      throw const FormatException('Invalid peer or batch size.');
+    }
+    if (changes.any((change) => change.actorId != peerId)) {
+      throw const FormatException('Operation actor does not match peer.');
+    }
+    return _database.transaction((transaction) async {
+      if (!await _isTrustedActor(transaction, peerId)) {
+        throw StateError('Peer is not trusted.');
+      }
+      await transaction.insert('peer_progress', {
+        'peer_id': peerId,
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      final progress = (await transaction.query(
+        'peer_progress',
+        where: 'peer_id = ?',
+        whereArgs: [peerId],
+      )).single;
+      var cursor = progress['received_seq'] as int;
+      final acknowledgedByPeer = progress['acknowledged_local_seq'] as int;
+      final localActor =
+          (await transaction.query(
+                'local_identity',
+                limit: 1,
+              )).single['device_id']
+              as String;
+      for (final change in changes) {
+        if (change.sequence <= cursor) {
+          final prior = await transaction.query(
+            'received_operations',
+            where: 'actor_id = ? AND actor_seq = ?',
+            whereArgs: [peerId, change.sequence],
+            limit: 1,
+          );
+          if (prior.isEmpty ||
+              prior.single['entity_id'] != change.itemId ||
+              prior.single['action'] != change.action ||
+              prior.single['snapshot_json'] !=
+                  jsonEncode(_validateSnapshot(change))) {
+            throw const FormatException('Conflicting repeated operation.');
+          }
+          continue;
+        }
+        if (change.sequence != cursor + 1) {
+          throw StateError('Missing peer operation before ${change.sequence}.');
+        }
+        final snapshot = _validateSnapshot(change);
+        final existing = await transaction.query(
+          'items',
+          where: 'id = ?',
+          whereArgs: [change.itemId],
+          limit: 1,
+        );
+        final shouldApply =
+            existing.isEmpty || _remoteWins(existing.single, snapshot, change);
+        if (existing.isNotEmpty &&
+            existing.single['body'] != snapshot['body'] &&
+            _competesWithLocal(
+              existing.single,
+              snapshot,
+              localActor,
+              acknowledgedByPeer,
+            )) {
+          final loser = shouldApply ? existing.single : snapshot;
+          final loserActor = shouldApply
+              ? existing.single['last_actor'] as String?
+              : change.actorId;
+          final loserSequence = shouldApply
+              ? existing.single['last_seq'] as int?
+              : change.sequence;
+          if (loserActor != null &&
+              loserSequence != null &&
+              (loser['body'] as String).isNotEmpty) {
+            await _preserveCompetingBody(
+              transaction,
+              change.itemId,
+              loserActor,
+              loserSequence,
+              loser,
+            );
+          }
+        }
+        if (shouldApply) {
+          final row = <String, Object?>{
+            'id': snapshot['id'],
+            'kind': snapshot['kind'],
+            'body': snapshot['body'],
+            'created_at': snapshot['created_at'],
+            'updated_at': snapshot['updated_at'],
+            'deleted_at': snapshot['deleted_at'],
+            'is_pinned': snapshot['is_pinned'],
+            'last_actor': change.actorId,
+            'last_seq': change.sequence,
+          };
+          await transaction.insert(
+            'items',
+            row,
+            conflictAlgorithm: ConflictAlgorithm.replace,
+          );
+        }
+        await transaction.insert('received_operations', {
+          'actor_id': change.actorId,
+          'actor_seq': change.sequence,
+          'entity_id': change.itemId,
+          'action': change.action,
+          'snapshot_json': jsonEncode(snapshot),
+        });
+        cursor = change.sequence;
+      }
+      await transaction.update(
+        'peer_progress',
+        {'received_seq': cursor},
+        where: 'peer_id = ?',
+        whereArgs: [peerId],
+      );
+      return cursor;
+    });
+  }
+
+  static Map<String, Object?> _validateSnapshot(LocalChange change) {
+    final source = change.snapshot;
+    final schema = source['schema'];
+    if ((schema != 1 && schema != 2) ||
+        source['id'] != change.itemId ||
+        source['kind'] != 'text' ||
+        change.itemId.isEmpty ||
+        change.itemId.length > 128 ||
+        change.sequence < 1 ||
+        !{'upsert', 'delete'}.contains(change.action)) {
+      throw const FormatException('Unsupported or invalid operation.');
+    }
+    final body = source['body'];
+    final created = source['created_at'];
+    final updated = source['updated_at'];
+    final deleted = source['deleted_at'];
+    final pinned = source['is_pinned'];
+    if (body is! String ||
+        body.length > maxBodyLength ||
+        created is! int ||
+        updated is! int ||
+        created < 0 ||
+        updated < created ||
+        (deleted != null && (deleted is! int || deleted < created)) ||
+        (pinned != 0 && pinned != 1) ||
+        (change.action == 'delete') != (deleted != null)) {
+      throw const FormatException('Invalid item snapshot.');
+    }
+    final baseActor = source['base_actor'];
+    final baseSequence = source['base_seq'];
+    if (schema == 2 &&
+        !((baseActor == null && baseSequence == null) ||
+            (baseActor is String &&
+                baseActor.isNotEmpty &&
+                baseActor.length <= 256 &&
+                baseSequence is int &&
+                baseSequence > 0))) {
+      throw const FormatException('Invalid note revision.');
+    }
+    return {
+      // Keep the schema-1 canonical record byte-for-byte compatible with
+      // received_operations written by earlier PACT previews.
+      if (schema == 2) 'schema': 2,
+      'id': change.itemId,
+      'kind': 'text',
+      'body': deleted == null ? body : '',
+      'created_at': created,
+      'updated_at': updated,
+      'deleted_at': deleted,
+      'is_pinned': pinned,
+      if (schema == 2) 'base_actor': baseActor,
+      if (schema == 2) 'base_seq': baseSequence,
+    };
+  }
+
+  static bool _competesWithLocal(
+    Map<String, Object?> local,
+    Map<String, Object?> remote,
+    String localActor,
+    int acknowledgedByPeer,
+  ) {
+    if (remote['schema'] == 2) {
+      return local['last_actor'] != remote['base_actor'] ||
+          local['last_seq'] != remote['base_seq'];
+    }
+    // Older queued operations have no base revision. Preserve a locally
+    // unacknowledged competing body conservatively during the upgrade.
+    return local['last_actor'] == localActor &&
+        ((local['last_seq'] as int?) ?? 0) > acknowledgedByPeer;
+  }
+
+  static Future<void> _preserveCompetingBody(
+    DatabaseExecutor executor,
+    String sourceId,
+    String actor,
+    int sequence,
+    Map<String, Object?> loser,
+  ) async {
+    final digest = sha256.convert(utf8.encode('$sourceId|$actor|$sequence'));
+    final id = 'conflict-$digest';
+    final prior = await executor.query(
+      'items',
+      columns: ['id'],
+      where: 'id = ?',
+      whereArgs: [id],
+      limit: 1,
+    );
+    // A user may already have edited or deleted the recovered copy.
+    if (prior.isNotEmpty) return;
+    final time = loser['updated_at'] as int;
+    await executor.insert('items', {
+      'id': id,
+      'kind': 'text',
+      'body': loser['body'],
+      'created_at': time,
+      'updated_at': time,
+      'deleted_at': null,
+      'is_pinned': 0,
+    });
+    await _appendSnapshot(executor, id, 'upsert');
+  }
+
+  static bool _remoteWins(
+    Map<String, Object?> local,
+    Map<String, Object?> remote,
+    LocalChange change,
+  ) {
+    // No restore operation exists. A tombstone beats any later upsert.
+    if (local['deleted_at'] != null && remote['deleted_at'] == null) {
+      return false;
+    }
+    if (local['deleted_at'] == null && remote['deleted_at'] != null) {
+      return true;
+    }
+    final time = (remote['updated_at'] as int).compareTo(
+      local['updated_at'] as int,
+    );
+    if (time != 0) return time > 0;
+    final actor = change.actorId.compareTo(
+      (local['last_actor'] as String?) ?? '',
+    );
+    if (actor != 0) return actor > 0;
+    return change.sequence > ((local['last_seq'] as int?) ?? 0);
+  }
+
+  Future<int> receivedSequence(String peerId) async {
+    final rows = await _database.query(
+      'peer_progress',
+      columns: ['received_seq'],
+      where: 'peer_id = ?',
+      whereArgs: [peerId],
+    );
+    return rows.isEmpty ? 0 : rows.single['received_seq'] as int;
+  }
+
+  Future<void> trustVerifiedPeer(String peerId, {String? actorId}) async {
+    final actor = actorId ?? peerId;
+    if (peerId.isEmpty ||
+        peerId.length > 256 ||
+        actor.isEmpty ||
+        actor.length > 256) {
+      throw ArgumentError('Invalid peer identity.');
+    }
+    await _database.transaction((transaction) async {
+      final existing = await transaction.query(
+        'trusted_peers',
+        columns: ['actor_id'],
+        where: 'peer_id = ?',
+        whereArgs: [peerId],
+        limit: 1,
+      );
+      if (existing.isNotEmpty) {
+        if (existing.single['actor_id'] != actor) {
+          throw StateError('This peer changed its journal identity.');
+        }
+        return;
+      }
+      await transaction.insert('trusted_peers', {
+        'peer_id': peerId,
+        'actor_id': actor,
+        'added_at': DateTime.now().toUtc().millisecondsSinceEpoch,
+      });
+    });
+  }
+
+  Future<bool> isTrustedPeer(String peerId) => _isTrusted(_database, peerId);
+
+  Future<String?> trustedActorId(String peerId) async {
+    final rows = await _database.query(
+      'trusted_peers',
+      columns: ['actor_id'],
+      where: 'peer_id = ?',
+      whereArgs: [peerId],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : rows.single['actor_id'] as String;
+  }
+
+  static Future<bool> _isTrusted(
+    DatabaseExecutor executor,
+    String peerId,
+  ) async {
+    final rows = await executor.query(
+      'trusted_peers',
+      columns: ['peer_id'],
+      where: 'peer_id = ?',
+      whereArgs: [peerId],
+      limit: 1,
+    );
+    return rows.isNotEmpty;
+  }
+
+  static Future<bool> _isTrustedActor(
+    DatabaseExecutor executor,
+    String actorId,
+  ) async {
+    final rows = await executor.query(
+      'trusted_peers',
+      columns: ['peer_id'],
+      where: 'actor_id = ?',
+      whereArgs: [actorId],
+      limit: 1,
+    );
+    return rows.isNotEmpty;
+  }
+
+  Future<void> revokePeer(String peerId) async {
+    // Preserve receive/ack history. Re-approving the same identity must not
+    // replay old operations as new or erase a durable delivery cursor.
+    await _database.transaction((transaction) async {
+      await transaction.delete(
+        'peer_snapshot_state',
+        where: 'peer_id = ?',
+        whereArgs: [peerId],
+      );
+      await transaction.delete(
+        'trusted_peers',
+        where: 'peer_id = ?',
+        whereArgs: [peerId],
+      );
+    });
+  }
+
+  Future<int> acknowledgedLocalSequence(String peerId) async {
+    final rows = await _database.query(
+      'peer_progress',
+      columns: ['acknowledged_local_seq'],
+      where: 'peer_id = ?',
+      whereArgs: [peerId],
+    );
+    return rows.isEmpty ? 0 : rows.single['acknowledged_local_seq'] as int;
+  }
+
+  /// Called only after a verified peer confirms its durable receive cursor.
+  Future<void> recordAuthenticatedAcknowledgment(
+    String peerId,
+    int sequence,
+  ) async {
+    if (peerId.isEmpty || sequence < 0) {
+      throw ArgumentError('Invalid acknowledgment.');
+    }
+    await _database.transaction((transaction) async {
+      if (!await _isTrustedActor(transaction, peerId)) {
+        throw StateError('Peer is not trusted.');
+      }
+      final identity = (await transaction.query(
+        'local_identity',
+        limit: 1,
+      )).single;
+      final maximum = (identity['next_seq'] as int) - 1;
+      if (sequence > maximum) {
+        throw StateError('Peer acknowledged unsent data.');
+      }
+      await transaction.insert('peer_progress', {
+        'peer_id': peerId,
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+      await transaction.rawUpdate(
+        '''
+        UPDATE peer_progress SET acknowledged_local_seq = ?
+        WHERE peer_id = ? AND acknowledged_local_seq < ?
+      ''',
+        [sequence, peerId, sequence],
+      );
+    });
+  }
+
+  Future<String> localDeviceId() async =>
+      (await _database.query('local_identity', limit: 1)).single['device_id']
+          as String;
+
+  /// Returns committed local changes in order. A future sync coordinator must
+  /// authorize the peer before reading or acknowledging these records.
+  Future<List<LocalChange>> localChangesAfter(
+    int sequence, {
+    int limit = 100,
+  }) async {
+    if (sequence < 0) throw RangeError.value(sequence, 'sequence');
+    if (limit < 1 || limit > 500) {
+      throw RangeError.range(limit, 1, 500, 'limit');
+    }
+    final rows = await _database.query(
+      'local_operations',
+      where: 'actor_seq > ?',
+      whereArgs: [sequence],
+      orderBy: 'actor_seq ASC',
+      limit: limit,
+    );
+    return rows.map(LocalChange.fromRow).toList(growable: false);
+  }
+
+  @override
+  Future<List<LocalItem>> listItems({String query = ''}) async {
+    final search = query.trim();
+    final rows = await _database.rawQuery(
+      '''
+      SELECT id, body, created_at, is_pinned FROM items
+      WHERE deleted_at IS NULL
+        AND (? = '' OR instr(lower(body), lower(?)) > 0)
+      ORDER BY is_pinned DESC, created_at DESC, id DESC
+      LIMIT 100
+      ''',
+      [search, search],
+    );
+    return rows.map(LocalItem.fromRow).toList(growable: false);
+  }
+
+  @override
+  Future<LocalItem> createText(String body) async {
+    final value = body.trim();
+    if (value.isEmpty) throw ArgumentError('Write something before saving.');
+    if (value.length > maxBodyLength) {
+      throw ArgumentError('Keep this item under $maxBodyLength characters.');
+    }
+    final now = DateTime.now().toUtc();
+    final id = _newId();
+    await _database.transaction((transaction) async {
+      await transaction.insert('items', {
+        'id': id,
+        'kind': 'text',
+        'body': value,
+        'created_at': now.millisecondsSinceEpoch,
+        'updated_at': now.millisecondsSinceEpoch,
+        'is_pinned': 0,
+      });
+      await _appendSnapshot(transaction, id, 'upsert');
+    });
+    return LocalItem(id: id, body: value, createdAt: now, isPinned: false);
+  }
+
+  @override
+  Future<void> updateText(String id, String body) async {
+    final value = body.trim();
+    if (value.isEmpty) throw ArgumentError('Write something before saving.');
+    if (value.length > maxBodyLength) {
+      throw ArgumentError('Keep this item under $maxBodyLength characters.');
+    }
+    await _database.transaction((transaction) async {
+      final current = await transaction.query(
+        'items',
+        columns: ['updated_at'],
+        where: 'id = ? AND deleted_at IS NULL',
+        whereArgs: [id],
+        limit: 1,
+      );
+      if (current.isEmpty) {
+        throw StateError('This note is no longer available.');
+      }
+      final previousTime = current.single['updated_at'] as int;
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      final updated = await transaction.update(
+        'items',
+        {'body': value, 'updated_at': max(now, previousTime + 1)},
+        where: 'id = ? AND deleted_at IS NULL',
+        whereArgs: [id],
+      );
+      if (updated != 1) throw StateError('This note is no longer available.');
+      await _appendSnapshot(transaction, id, 'upsert');
+    });
+  }
+
+  /// Canonical snapshot of all supported text notes, including tombstones.
+  /// A peer compares this only after completing a trusted sync exchange.
+  Future<({int count, int activeCount, String digest})> textInventory() =>
+      _textInventory(_database);
+
+  static Future<({int count, int activeCount, String digest})> _textInventory(
+    DatabaseExecutor executor,
+  ) async {
+    final rows = await executor.query(
+      'items',
+      columns: [
+        'id',
+        'kind',
+        'body',
+        'created_at',
+        'updated_at',
+        'deleted_at',
+        'is_pinned',
+      ],
+      where: 'kind = ?',
+      whereArgs: ['text'],
+      orderBy: 'id ASC',
+    );
+    final canonical = rows
+        .map(
+          (row) => row['deleted_at'] == null
+              ? row
+              : <String, Object?>{...row, 'body': ''},
+        )
+        .toList();
+    final digest = sha256
+        .convert(utf8.encode(jsonEncode(canonical)))
+        .toString();
+    return (
+      count: rows.length,
+      activeCount: rows.where((row) => row['deleted_at'] == null).length,
+      digest: digest,
+    );
+  }
+
+  /// A point-in-time peer view, stored only after authenticated verification.
+  Future<void> recordVerifiedPeerSnapshot(
+    String peerId,
+    String expectedDigest,
+  ) async {
+    await _database.transaction((transaction) async {
+      if (!await _isTrusted(transaction, peerId)) {
+        throw StateError('Peer is no longer trusted.');
+      }
+      final inventory = await _textInventory(transaction);
+      if (inventory.digest != expectedDigest) {
+        throw StateError('Notes changed during verification. Retry sync.');
+      }
+      final rows = await transaction.query(
+        'items',
+        columns: ['id', 'body', 'created_at', 'is_pinned'],
+        where: 'kind = ? AND deleted_at IS NULL',
+        whereArgs: ['text'],
+      );
+      await transaction.insert('peer_snapshot_state', {
+        'peer_id': peerId,
+        'verified_at': DateTime.now().toUtc().millisecondsSinceEpoch,
+        'digest': expectedDigest,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      await transaction.delete(
+        'peer_note_snapshots',
+        where: 'peer_id = ?',
+        whereArgs: [peerId],
+      );
+      for (final row in rows) {
+        await transaction.insert('peer_note_snapshots', {
+          'peer_id': peerId,
+          ...row,
+        });
+      }
+    });
+  }
+
+  Future<PeerNoteSnapshot?> latestTrustedPeerSnapshot() async {
+    final states = await _database.rawQuery('''
+      SELECT s.peer_id, s.verified_at, s.digest
+      FROM peer_snapshot_state s JOIN trusted_peers p ON p.peer_id = s.peer_id
+      ORDER BY s.verified_at DESC LIMIT 1
+    ''');
+    if (states.isEmpty) return null;
+    final state = states.single;
+    final peerId = state['peer_id'] as String;
+    final rows = await _database.query(
+      'peer_note_snapshots',
+      columns: ['id', 'body', 'created_at', 'is_pinned'],
+      where: 'peer_id = ?',
+      whereArgs: [peerId],
+      orderBy: 'is_pinned DESC, created_at DESC, id DESC',
+    );
+    return PeerNoteSnapshot(
+      peerId: peerId,
+      verifiedAt: DateTime.fromMillisecondsSinceEpoch(
+        state['verified_at'] as int,
+        isUtc: true,
+      ),
+      digest: state['digest'] as String,
+      notes: rows.map(LocalItem.fromRow).toList(growable: false),
+    );
+  }
+
+  @override
+  Future<void> setPinned(String id, {required bool pinned}) async {
+    await _database.transaction((transaction) async {
+      final current = await transaction.query(
+        'items',
+        columns: ['updated_at'],
+        where: 'id = ? AND deleted_at IS NULL',
+        whereArgs: [id],
+        limit: 1,
+      );
+      if (current.isEmpty) {
+        throw StateError('This item is no longer available.');
+      }
+      final previousTime = current.single['updated_at'] as int;
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+      final updated = await transaction.update(
+        'items',
+        {'is_pinned': pinned ? 1 : 0, 'updated_at': max(now, previousTime + 1)},
+        where: 'id = ? AND deleted_at IS NULL',
+        whereArgs: [id],
+      );
+      if (updated != 1) throw StateError('This item is no longer available.');
+      await _appendSnapshot(transaction, id, 'upsert');
+    });
+  }
+
+  @override
+  Future<void> delete(String id) async {
+    await _database.transaction((transaction) async {
+      final current = await transaction.query(
+        'items',
+        columns: ['body', 'created_at', 'updated_at', 'is_pinned'],
+        where: 'id = ? AND deleted_at IS NULL',
+        whereArgs: [id],
+        limit: 1,
+      );
+      if (current.isEmpty) {
+        throw StateError('This item is no longer available.');
+      }
+      final previousTime = current.single['updated_at'] as int;
+      final now = max(
+        DateTime.now().toUtc().millisecondsSinceEpoch,
+        previousTime + 1,
+      );
+      await transaction.insert('recycle_bin', {
+        'id': id,
+        'body': current.single['body'],
+        'created_at': current.single['created_at'],
+        'deleted_at': now,
+        'is_pinned': current.single['is_pinned'],
+      });
+      final updated = await transaction.update(
+        'items',
+        {'body': '', 'deleted_at': now, 'updated_at': now},
+        where: 'id = ? AND deleted_at IS NULL',
+        whereArgs: [id],
+      );
+      if (updated != 1) throw StateError('This item is no longer available.');
+      await _appendSnapshot(transaction, id, 'delete');
+    });
+  }
+
+  Future<void> purgeExpiredBin({DateTime? now}) async {
+    final cutoff = (now ?? DateTime.now().toUtc())
+        .subtract(binRetention)
+        .millisecondsSinceEpoch;
+    await _database.delete(
+      'recycle_bin',
+      where: 'deleted_at <= ?',
+      whereArgs: [cutoff],
+    );
+  }
+
+  @override
+  Future<List<BinnedItem>> listBin({String query = ''}) async {
+    await purgeExpiredBin();
+    final search = query.trim();
+    final rows = await _database.rawQuery(
+      '''
+      SELECT id, body, created_at, deleted_at, is_pinned FROM recycle_bin
+      WHERE (? = '' OR instr(lower(body), lower(?)) > 0)
+      ORDER BY deleted_at DESC, id DESC LIMIT 100
+    ''',
+      [search, search],
+    );
+    return rows.map(BinnedItem.fromRow).toList(growable: false);
+  }
+
+  @override
+  Future<LocalItem> restoreFromBin(String id) async {
+    await purgeExpiredBin();
+    return _database.transaction((transaction) async {
+      final rows = await transaction.query(
+        'recycle_bin',
+        where: 'id = ?',
+        whereArgs: [id],
+        limit: 1,
+      );
+      if (rows.isEmpty) {
+        throw StateError('This note is no longer in the Recycle Bin.');
+      }
+      final old = BinnedItem.fromRow(rows.single);
+      final restoredId = _newId();
+      final now = DateTime.now().toUtc();
+      await transaction.insert('items', {
+        'id': restoredId,
+        'kind': 'text',
+        'body': old.body,
+        'created_at': now.millisecondsSinceEpoch,
+        'updated_at': now.millisecondsSinceEpoch,
+        'is_pinned': old.isPinned ? 1 : 0,
+      });
+      await _appendSnapshot(transaction, restoredId, 'upsert');
+      await transaction.delete('recycle_bin', where: 'id = ?', whereArgs: [id]);
+      return LocalItem(
+        id: restoredId,
+        body: old.body,
+        createdAt: now,
+        isPinned: old.isPinned,
+      );
+    });
+  }
+
+  @override
+  Future<int> restoreAllFromBin() async {
+    await purgeExpiredBin();
+    return _database.transaction((transaction) async {
+      final rows = await transaction.query(
+        'recycle_bin',
+        orderBy: 'deleted_at ASC, id ASC',
+      );
+      for (final row in rows) {
+        final old = BinnedItem.fromRow(row);
+        final id = _newId();
+        final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+        await transaction.insert('items', {
+          'id': id,
+          'kind': 'text',
+          'body': old.body,
+          'created_at': now,
+          'updated_at': now,
+          'is_pinned': old.isPinned ? 1 : 0,
+        });
+        await _appendSnapshot(transaction, id, 'upsert');
+      }
+      await transaction.delete('recycle_bin');
+      return rows.length;
+    });
+  }
+
+  @override
+  Future<void> deleteForever(String id) async {
+    final count = await _database.delete(
+      'recycle_bin',
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+    if (count == 0) {
+      throw StateError('This note is no longer in the Recycle Bin.');
+    }
+  }
+
+  @override
+  Future<void> emptyBin() async => _database.delete('recycle_bin');
+
+  @override
+  Future<void> close() => _database.close();
+
+  static String _newId() {
+    final random = Random.secure();
+    final bytes = List<int>.generate(16, (_) => random.nextInt(256));
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    final hex = bytes
+        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+        .join();
+    return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
+        '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
+  }
+}
