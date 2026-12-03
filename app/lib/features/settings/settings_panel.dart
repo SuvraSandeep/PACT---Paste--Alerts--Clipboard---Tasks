@@ -1,0 +1,303 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../../data/local_item_repository.dart';
+import '../../settings/appearance_settings.dart';
+import 'about_realm_page.dart';
+import 'notes_backup_panel.dart';
+
+class SettingsPanel extends StatelessWidget {
+  const SettingsPanel({
+    super.key,
+    required this.appearance,
+    required this.openDevices,
+    required this.openBin,
+    required this.openRepository,
+  });
+
+  final AppearanceController appearance;
+  final VoidCallback openDevices;
+  final VoidCallback openBin;
+  final Future<ItemStore> Function() openRepository;
+
+  Future<void> _change(
+    BuildContext context,
+    Future<void> Function() action,
+  ) async {
+    try {
+      await action();
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Could not save this setting. Try again.'),
+          ),
+        );
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final selected = appearance.settings.theme;
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 800),
+        child: ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            Text('Settings', style: theme.textTheme.headlineMedium),
+            const SizedBox(height: 4),
+            const Text('Make PACT comfortable on this device.'),
+            const SizedBox(height: 24),
+            Text('APPEARANCE', style: theme.textTheme.labelLarge),
+            const SizedBox(height: 8),
+            const Text('Theme choices stay on this device and do not sync.'),
+            const SizedBox(height: 12),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final columns = constraints.maxWidth >= 600 ? 3 : 2;
+                const gap = 10.0;
+                final width =
+                    (constraints.maxWidth - (columns - 1) * gap) / columns;
+                return Wrap(
+                  spacing: gap,
+                  runSpacing: gap,
+                  children: [
+                    for (final option in PactTheme.values)
+                      SizedBox(
+                        width: width,
+                        child: _ThemeTile(
+                          option: option,
+                          selected: selected == option,
+                          onTap: () => _change(
+                            context,
+                            () => appearance.setTheme(option),
+                          ),
+                        ),
+                      ),
+                  ],
+                );
+              },
+            ),
+            const SizedBox(height: 28),
+            Text('EDITOR', style: theme.textTheme.labelLarge),
+            const SizedBox(height: 10),
+            Card.outlined(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Default text alignment',
+                      style: theme.textTheme.titleMedium,
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Changes how notes look here. Plain .txt files do not store alignment.',
+                    ),
+                    const SizedBox(height: 12),
+                    SegmentedButton<PactTextAlignment>(
+                      segments: const [
+                        ButtonSegment(
+                          value: PactTextAlignment.left,
+                          icon: Icon(Icons.format_align_left),
+                          label: Text('Left'),
+                        ),
+                        ButtonSegment(
+                          value: PactTextAlignment.center,
+                          icon: Icon(Icons.format_align_center),
+                          label: Text('Center'),
+                        ),
+                        ButtonSegment(
+                          value: PactTextAlignment.right,
+                          icon: Icon(Icons.format_align_right),
+                          label: Text('Right'),
+                        ),
+                      ],
+                      selected: {appearance.settings.alignment},
+                      onSelectionChanged: (value) => _change(
+                        context,
+                        () => appearance.setAlignment(value.first),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 24),
+            Text('PRIVACY & DEVICES', style: theme.textTheme.labelLarge),
+            const SizedBox(height: 8),
+            Card.outlined(
+              child: Column(
+                children: [
+                  ListTile(
+                    leading: const Icon(Icons.devices_outlined),
+                    title: const Text('Devices & manual sync'),
+                    subtitle: const Text(
+                      'Pair, disconnect, and verify your text notes.',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: openDevices,
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.delete_outline),
+                    title: const Text('Recycle Bin'),
+                    subtitle: const Text(
+                      'Local only · recovery copies expire after 30 days.',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: openBin,
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
+                    leading: const Icon(Icons.backup_outlined),
+                    title: const Text('Encrypted notes backup'),
+                    subtitle: const Text(
+                      'Save or restore notes with your own passphrase.',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.push<void>(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) =>
+                            NotesBackupPanel(openRepository: openRepository),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 24),
+            Text('ABOUT', style: theme.textTheme.labelLarge),
+            const SizedBox(height: 8),
+            Card.outlined(
+              child: ListTile(
+                key: const Key('open-about-realm'),
+                leading: const Icon(Icons.terminal_rounded),
+                title: const Text('About PACT · Enter the Realm'),
+                subtitle: const Text(
+                  'v9.0.0+23 · Creator dossier, major versions (v0–v9) & offline arcade',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.push<void>(
+                  context,
+                  MaterialPageRoute(builder: (_) => const AboutRealmPage()),
+                ),
+              ),
+            ),
+            if (appearance.error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: Text(appearance.error!),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ThemeTile extends StatelessWidget {
+  const _ThemeTile({
+    required this.option,
+    required this.selected,
+    required this.onTap,
+  });
+  final PactTheme option;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final (label, background, accent) = switch (option) {
+      PactTheme.system => (
+        'System',
+        const Color(0xFFCBD5E1),
+        const Color(0xFF38BDF8),
+      ),
+      PactTheme.light => (
+        'Light',
+        const Color(0xFFF8FAFC),
+        const Color(0xFF0284C7),
+      ),
+      PactTheme.dark => (
+        'Dark',
+        const Color(0xFF06090D),
+        const Color(0xFF38BDF8),
+      ),
+      PactTheme.neon => (
+        'Neon',
+        const Color(0xFF080511),
+        const Color(0xFFDD5CFF),
+      ),
+      PactTheme.forest => (
+        'Forest',
+        const Color(0xFF08120F),
+        const Color(0xFF34D399),
+      ),
+      PactTheme.sunset => (
+        'Sunset',
+        const Color(0xFF170D0B),
+        const Color(0xFFFFA45B),
+      ),
+    };
+    return Card.outlined(
+      child: InkWell(
+        key: Key('theme-${option.name}'),
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Container(
+                height: 62,
+                decoration: BoxDecoration(
+                  color: background,
+                  borderRadius: BorderRadius.circular(9),
+                ),
+                padding: const EdgeInsets.all(10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      width: 35,
+                      height: 7,
+                      decoration: BoxDecoration(
+                        color: accent,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                    const SizedBox(height: 9),
+                    Container(
+                      width: 75,
+                      height: 5,
+                      color: accent.withValues(alpha: 0.5),
+                    ),
+                    const SizedBox(height: 5),
+                    Container(
+                      width: 55,
+                      height: 5,
+                      color: accent.withValues(alpha: 0.3),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(child: Text(label)),
+                  if (selected) const Icon(Icons.check_circle, size: 18),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
