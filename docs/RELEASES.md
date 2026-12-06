@@ -1,6 +1,6 @@
 # Releases and installation
 
-[Public GitHub Releases](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases) contain curated Android APKs, Windows ZIPs, matching SHA-256 files and notes. A public tag identifies the corresponding source snapshot.
+[Public GitHub Releases](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases) contain Android APKs, Windows ZIPs, matching SHA-256 files and notes. A public tag identifies the corresponding clean source snapshot. Use [v12](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v12.0.0-preview.1) for current testing; the [23 older releases](RELEASE_HISTORY.md) are legacy archives, not verified update paths.
 
 ## Android
 

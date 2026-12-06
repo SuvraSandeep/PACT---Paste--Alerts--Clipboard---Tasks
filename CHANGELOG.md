@@ -12,4 +12,4 @@
 - Tasks and 30-day Bin recovery copies remain device-local. Video, browser note access, photo backup and person photo sharing are absent.
 - Automated CI and release checks passed; physical v12 update and photo acceptance remain open.
 
-The public release series begins with this curated v12 source and matching artifacts. Earlier private development previews are not presented as validated public releases.
+Earlier development previews are available as [legacy archives](docs/RELEASE_HISTORY.md) with their original assets and curated source snapshots. They are not validated update paths or recommended installs.
