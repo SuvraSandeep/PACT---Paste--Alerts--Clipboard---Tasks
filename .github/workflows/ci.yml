@@ -1,0 +1,82 @@
+name: App shell CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-and-android:
+    name: Analyze, test, and build Android debug
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.0'
+          channel: stable
+          cache: true
+      - name: Get dependencies
+        working-directory: app
+        run: flutter pub get
+      - name: Check formatting
+        working-directory: app
+        run: dart format --output=none --set-exit-if-changed lib test
+      - name: Analyze
+        working-directory: app
+        run: flutter analyze
+      - name: Test
+        working-directory: app
+        run: flutter test --concurrency=1
+      - name: Build Android debug APK
+        working-directory: app
+        run: flutter build apk --debug
+
+  windows:
+    name: Build Windows shell
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.50.0'
+          channel: stable
+          cache: true
+      - name: Get dependencies
+        working-directory: app
+        run: flutter pub get
+      - name: Build Windows release shell
+        working-directory: app
+        run: flutter build windows --release
+      - name: Validate unregistered Store MSIX packaging
+        working-directory: app
+        shell: pwsh
+        run: |
+          $pubspec = Get-Content pubspec.yaml -Raw
+          $version = [regex]::Match($pubspec, '(?m)^version:\s*(\d+\.\d+\.\d+)\+\d+\s*$')
+          if (-not $version.Success) { throw 'Expected a Flutter version with build number in pubspec.yaml.' }
+          $msixVersion = "$($version.Groups[1].Value).0"
+          if (-not [regex]::IsMatch($pubspec, '(?m)^  msix_version:.*$')) { throw 'Expected msix_version in pubspec.yaml.' }
+          $updated = [regex]::Replace($pubspec, '(?m)^  msix_version:.*$', "  msix_version: $msixVersion")
+          Set-Content -LiteralPath pubspec.yaml -Value $updated
+          dart run msix:create
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $packages = @(Get-ChildItem -Path build -Recurse -File -Filter '*.msix')
+          if ($packages.Count -ne 1) { throw "Expected one technical MSIX package; found $($packages.Count)." }
+          Write-Host "Technical MSIX package created: $($packages[0].Name)"

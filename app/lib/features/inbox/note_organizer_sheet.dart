@@ -1,0 +1,251 @@
+import 'package:material_ui/material_ui.dart';
+
+import '../../data/local_item_repository.dart';
+
+Future<String?> askCollectionName(
+  BuildContext context,
+  String kind, {
+  String? initial,
+  String actionLabel = 'Create',
+}) => showDialog<String>(
+  context: context,
+  builder: (_) => _CollectionNameDialog(
+    kind: kind,
+    initial: initial,
+    actionLabel: actionLabel,
+  ),
+);
+
+class _CollectionNameDialog extends StatefulWidget {
+  const _CollectionNameDialog({
+    required this.kind,
+    required this.initial,
+    required this.actionLabel,
+  });
+
+  final String kind;
+  final String? initial;
+  final String actionLabel;
+
+  @override
+  State<_CollectionNameDialog> createState() => _CollectionNameDialogState();
+}
+
+class _CollectionNameDialogState extends State<_CollectionNameDialog> {
+  late final TextEditingController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = TextEditingController(text: widget.initial);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(
+      widget.initial == null ? 'New ${widget.kind}' : '${widget.kind} name',
+    ),
+    content: TextField(
+      controller: _controller,
+      autofocus: true,
+      maxLength: 60,
+      decoration: InputDecoration(hintText: 'Name this ${widget.kind}'),
+      onSubmitted: (value) => Navigator.pop(context, value),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancel'),
+      ),
+      FilledButton(
+        onPressed: () => Navigator.pop(context, _controller.text),
+        child: Text(widget.actionLabel),
+      ),
+    ],
+  );
+}
+
+/// Returns true only after the note's folder and topics are saved atomically.
+Future<bool> showNoteOrganizer(
+  BuildContext context,
+  LocalItemRepository repository,
+  LocalItem item,
+) async {
+  var folders = await repository.listCollections('folder');
+  var topics = await repository.listCollections('topic');
+  var folderId = item.folderId;
+  final selectedTopics = (await repository.topicIdsForItem(item.id)).toSet();
+  if (!context.mounted) return false;
+  return await showModalBottomSheet<bool>(
+        context: context,
+        isScrollControlled: true,
+        builder: (sheetContext) => StatefulBuilder(
+          builder: (sheetContext, update) {
+            return SafeArea(
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  20,
+                  16,
+                  20,
+                  MediaQuery.viewInsetsOf(sheetContext).bottom + 20,
+                ),
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 520),
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: [
+                      Text(
+                        'Organize note',
+                        style: Theme.of(sheetContext).textTheme.titleLarge,
+                      ),
+                      const SizedBox(height: 8),
+                      const Text('Choose one folder and any topics.'),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          const Expanded(child: Text('Folder')),
+                          TextButton.icon(
+                            key: const Key('organizer-new-folder'),
+                            onPressed: () async {
+                              final name = await askCollectionName(
+                                sheetContext,
+                                'folder',
+                              );
+                              if (name == null) return;
+                              try {
+                                final created = await repository
+                                    .createCollection('folder', name);
+                                folders = await repository.listCollections(
+                                  'folder',
+                                );
+                                update(() => folderId = created.id);
+                              } catch (error) {
+                                if (sheetContext.mounted) {
+                                  ScaffoldMessenger.of(
+                                    sheetContext,
+                                  ).showSnackBar(
+                                    SnackBar(content: Text(error.toString())),
+                                  );
+                                }
+                              }
+                            },
+                            icon: const Icon(Icons.add),
+                            label: const Text('New'),
+                          ),
+                        ],
+                      ),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          for (final folder in folders)
+                            ChoiceChip(
+                              key: Key('organizer-folder-${folder.id}'),
+                              label: Text(folder.name),
+                              selected: folderId == folder.id,
+                              onSelected: (_) =>
+                                  update(() => folderId = folder.id),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          const Expanded(child: Text('Topics')),
+                          TextButton.icon(
+                            key: const Key('organizer-new-topic'),
+                            onPressed: () async {
+                              final name = await askCollectionName(
+                                sheetContext,
+                                'topic',
+                              );
+                              if (name == null) return;
+                              try {
+                                final created = await repository
+                                    .createCollection('topic', name);
+                                topics = await repository.listCollections(
+                                  'topic',
+                                );
+                                update(() => selectedTopics.add(created.id));
+                              } catch (error) {
+                                if (sheetContext.mounted) {
+                                  ScaffoldMessenger.of(
+                                    sheetContext,
+                                  ).showSnackBar(
+                                    SnackBar(content: Text(error.toString())),
+                                  );
+                                }
+                              }
+                            },
+                            icon: const Icon(Icons.add),
+                            label: const Text('New'),
+                          ),
+                        ],
+                      ),
+                      if (topics.isEmpty)
+                        const Text(
+                          'No topics yet. Add one to group notes across folders.',
+                        )
+                      else
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            for (final topic in topics)
+                              FilterChip(
+                                key: Key('organizer-topic-${topic.id}'),
+                                label: Text('#${topic.name}'),
+                                selected: selectedTopics.contains(topic.id),
+                                onSelected: (selected) => update(() {
+                                  if (selected) {
+                                    selectedTopics.add(topic.id);
+                                  } else {
+                                    selectedTopics.remove(topic.id);
+                                  }
+                                }),
+                              ),
+                          ],
+                        ),
+                      const SizedBox(height: 20),
+                      FilledButton(
+                        key: const Key('organizer-save'),
+                        onPressed: () async {
+                          try {
+                            await repository.organizeItem(
+                              item.id,
+                              folderId: folderId,
+                              topicIds: selectedTopics.toList(),
+                            );
+                            if (sheetContext.mounted) {
+                              Navigator.pop(sheetContext, true);
+                            }
+                          } catch (error) {
+                            if (sheetContext.mounted) {
+                              ScaffoldMessenger.of(sheetContext).showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Could not organize note: $error',
+                                  ),
+                                ),
+                              );
+                            }
+                          }
+                        },
+                        child: const Text('Save folder & topics'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ) ??
+      false;
+}

@@ -1,0 +1,46 @@
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+*.mobileprovision
+
+# User data and manual exports
+*.pactbackup
+*.pact-backup
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+
+# Flutter / Dart generated output
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+build/
+coverage/
+flutter_*.png
+linked_*.ds
+
+# Android and Windows local build state
+.gradle/
+local.properties
+*.iml
+*.log
+*.tmp
+*.bak
+*.user
+*.suo
+
+# Editor and OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
