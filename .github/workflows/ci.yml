@@ -14,6 +14,30 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  web-pending-session:
+    name: Test PACT Web pending session
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install locked web dependencies
+        working-directory: web
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Test pending session and QR
+        working-directory: web
+        run: npm test
+      - name: Bundle Cloudflare Worker without deployment
+        working-directory: web
+        run: node node_modules/wrangler/bin/wrangler.js deploy --dry-run --outdir .wrangler-dry
+      - name: Exercise Cloudflare local runtime
+        working-directory: web
+        run: npm run smoke:worker
+
   quality-and-android:
     name: Analyze, test, and build Android debug
     runs-on: ubuntu-latest

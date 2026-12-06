@@ -15,7 +15,7 @@ Get the matching APK and ZIP from [public Releases](https://github.com/SuvraSand
 | Sync | Explicit pairing and **Sync and verify** for supported notes and photos; both apps must be open on reachable local network. |
 | Recycle Bin | 30-day recovery copies stay on the deleting device; Bin does not sync. |
 | Tasks | Device-local; no task sync or guaranteed reminder delivery. |
-| Browser | No browser access to notes in v12. QR/relay work is experimental. |
+| Browser | No browser access to notes in v12. The [QR/relay source preview](web/) is experimental and cannot approve a phone or transfer notes. |
 
 Automated Flutter tests and Android/Windows builds passed for this source. Physical v12 Android update, phone-to-phone photo and two-device photo acceptance are still pending. Use fake notes and disposable photos. PACT is not a credential vault or encrypted-at-rest photo store.
 
