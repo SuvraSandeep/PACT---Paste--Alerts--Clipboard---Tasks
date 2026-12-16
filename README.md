@@ -2,6 +2,8 @@
 
 PACT is a local-first Android and Windows notes app. Capture locally, organize into folders and topics, then explicitly sync supported items with your own paired device over the same Wi-Fi or hotspot. This is an active competition preview.
 
+**Public status (16 December 2026):** The curated v12 preview is the current public source and download. See [release status](docs/STATUS.md) for the checks required before a later public version is recommended.
+
 ## Install
 
 Get the matching APK and ZIP from the [v12 public prerelease](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v12.0.0-preview.1). Verify each SHA-256 checksum and read [installation guidance](docs/RELEASES.md). The [release history](docs/RELEASE_HISTORY.md) labels older builds as legacy archives. Android updates install **over** an existing signed PACT app; never uninstall or clear its data to resolve a conflict. The Windows ZIP is unsigned and Smart App Control may block it. Do not weaken Windows protection solely for this preview.
