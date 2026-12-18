@@ -99,6 +99,66 @@ class _AboutRealmPageState extends State<AboutRealmPage>
 
   static const List<_MajorVersionInfo> _majorVersions = [
     _MajorVersionInfo(
+      version: 'v15',
+      title: 'Easier browser access',
+      tagline: '“Choose a note, then approve exactly what the browser sees.”',
+      accent: Color(0xFF84D6E7),
+      items: [
+        (
+          '+ CAMERA TO PACT',
+          'A verified Android link can open PACT directly from the browser QR; the short code remains available.',
+        ),
+        (
+          '+ ONE NOTE OR FOLDER',
+          'Open View in browser from a note, folder or topic and confirm the selected scope before sending.',
+        ),
+        (
+          '+ SAFE SAMPLES',
+          'Settings can add three labelled fake notes for a quick tour without replacing personal notes.',
+        ),
+      ],
+    ),
+    _MajorVersionInfo(
+      version: 'v14',
+      title: 'PACT Web QR Sync & Scoped Sharing',
+      tagline: '“View chosen notes on any computer browser — zero installs.”',
+      accent: Color(0xFF84D6E7),
+      items: [
+        (
+          '+ LIVE PACT WEB',
+          'Scan the QR or enter a 6-character code at pact-web-preview.suvra-stg.workers.dev to read chosen folders, topics, or notes in any browser.',
+        ),
+        (
+          '+ 12-DIGIT SAFETY CODE',
+          'Both screens match a 12-digit confirmation code before your phone sends encrypted notes over the Cloudflare relay.',
+        ),
+        (
+          'PRIVACY-BY-DEFAULT',
+          'Read-only browser access with optional Copy toggle; Tasks, Recycle Bin, locked private folders, and photo files never leave this device.',
+        ),
+      ],
+    ),
+    _MajorVersionInfo(
+      version: 'v13',
+      title: 'Private Vault (Android preview)',
+      tagline: '“A separate locked place for private details on this phone.”',
+      accent: Color(0xFF80CBC4),
+      items: [
+        (
+          '+ PHONE UNLOCK',
+          'Use a strong fingerprint or the phone screen lock before opening the Vault on Android 11+.',
+        ),
+        (
+          '+ LOCAL ENCRYPTION',
+          'Private items stay separate from Notes, sync, backup and Bin. The Vault locks when you leave it.',
+        ),
+        (
+          'PREVIEW LIMIT',
+          'No vault recovery or sync yet. Uninstalling or losing this phone loses these items. Use fake data for testing.',
+        ),
+      ],
+    ),
+    _MajorVersionInfo(
       version: 'v12',
       title: 'Photos & Open Files',
       tagline: '“Keep photos beside your notes on your own devices.”',
@@ -345,7 +405,7 @@ class _AboutRealmPageState extends State<AboutRealmPage>
   _StoryMode _storyMode = _StoryMode.pain;
   String? _activeAchievement;
   final Set<String> _unlockedAchievements = <String>{};
-  final Set<String> _expandedVersions = {'v12'};
+  final Set<String> _expandedVersions = {'v15'};
 
   @override
   void initState() {
@@ -727,7 +787,7 @@ class _AboutRealmPageState extends State<AboutRealmPage>
                               fontWeight: FontWeight.w800,
                             ),
                           ),
-                          _monoChip('v12.0', primary),
+                          _monoChip('v15.5', primary),
                           _monoChip('0% CLOUD', const Color(0xFF34D399)),
                         ],
                       ),
@@ -1319,7 +1379,7 @@ class _AboutRealmPageState extends State<AboutRealmPage>
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        'Version History (v12 → v0)',
+                        'Version History (v15 → v0)',
                         style: theme.textTheme.titleLarge?.copyWith(
                           fontWeight: FontWeight.w800,
                         ),

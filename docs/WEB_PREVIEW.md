@@ -1,9 +1,7 @@
-# Experimental browser preview
+# PACT Web preview
 
-This source is a **development candidate**, separate from the v12 Android/Windows release. The Node loopback preview and Cloudflare Worker can issue a two-minute pending browser challenge, display a real QR, and cancel or expire it. The browser creates an ephemeral P-256 public key. The Worker stores pending request metadata in a SQLite-backed Durable Object and allows a future native client to look up the public key for digest comparison. It cannot approve a phone, authenticate an owner, select a folder/topic or transfer notes/photos. It has no deployed internet origin.
+[v15.5 PACT Web](https://pact-web-preview.suvra-stg.workers.dev) is deployed on Cloudflare Workers with Durable Objects. The browser displays a short-lived QR/code request; the owner app is designed to compare a safety code and select an access level and folder scope. The source includes view-only, review and direct-edit paths, refresh, reconnect and disconnect logic.
 
-The native challenge parser is present as isolated source and tests; it is not wired to a QR scanner or Devices screen. Do not treat a QR scan as consent or expose notes based on the current pending request alone.
+Live HTTPS reachability passed for the page, JavaScript, Android association file and health endpoint. Fifteen Web tests passed. **No physical v15.5 browser pairing or access-tier acceptance is recorded.** A live page alone does not establish secure approval or successful note transfer. Use fake data until those checks pass.
 
-Before any real data pilot: pin the production HTTPS origin; review authenticated key agreement and owner approval; enforce one-time request consumption and a safety-code comparison; implement explicit view-only scope, revocation and session lifetime; test XSS, token theft, concurrency, large transfers and restricted browsers; measure 50 simultaneous sessions and hosting limits. The current preview has no verified zero-cost or production-security claim.
-
-Run the [web source tests](../web/README.md) locally. The public CI also tests the web candidate and Worker local runtime. A deployed Cloudflare site requires a separate, reviewed deployment decision and account configuration.
+The loopback Node server remains a development aid. Deployment requires the exact pinned HTTPS origin and owner-controlled Cloudflare account. Test 50 concurrent sessions and hosting limits before making capacity or cost claims. See [status](STATUS.md), [test plan](TESTING.md) and the [Web source](../web/README.md).

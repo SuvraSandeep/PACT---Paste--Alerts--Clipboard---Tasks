@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -8,6 +10,10 @@ import '../../data/local_item_repository.dart';
 import '../../sync/noise_lan_node.dart';
 import '../../sync/pairing_invitation.dart';
 import '../../sync/trusted_peer_store.dart';
+import '../../sync/web_relay_client.dart';
+import '../../sync/web_relay_scope_loader.dart';
+import '../../sync/web_sync_controller.dart';
+import '../inbox/system_bridge.dart';
 import 'lan_diagnostic_service.dart';
 import 'lan_discovery_service.dart';
 import 'qr_matrix.dart';
@@ -41,17 +47,26 @@ class _PersonGrantView {
   final String preview;
 }
 
+class DevicesBackController {
+  bool Function()? _handler;
+  bool handleBack() => _handler?.call() ?? false;
+}
+
 class LanDiagnosticPanel extends StatefulWidget {
   const LanDiagnosticPanel({
     super.key,
     this.openNode,
     this.peerStore,
     this.autoCheckNearby = true,
+    this.webRelayClient,
+    this.backController,
   });
 
   final Future<NoiseLanNode> Function()? openNode;
   final TrustedPeerStore? peerStore;
   final bool autoCheckNearby;
+  final WebRelayClient? webRelayClient;
+  final DevicesBackController? backController;
 
   @override
   State<LanDiagnosticPanel> createState() => _LanDiagnosticPanelState();
@@ -67,6 +82,21 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
 
   final _addressController = TextEditingController();
   final _inviteCodeController = TextEditingController();
+  final _webCodeController = TextEditingController();
+  final _scrollController = ScrollController();
+  late final WebSyncController _webController = widget.webRelayClient != null
+      ? WebSyncController(relayClient: widget.webRelayClient)
+      : WebSyncController.instance;
+  WebRelayClient get _webRelay => _webController.relayClient;
+  bool _webBusy = false;
+  bool _webUrlCopied = false;
+  bool _clipboardSyncEnabled = false;
+  bool _clipboardBusy = false;
+  String? _lastClipboardHash;
+  Timer? _clipboardSyncTimer;
+  final PlatformSystemBridge _systemBridge = PlatformSystemBridge();
+  String? _webMessage;
+  WebSyncScope? _preferredWebScope;
 
   late final AnimationController _radarController = AnimationController(
     vsync: this,
@@ -130,7 +160,38 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
   @override
   void initState() {
     super.initState();
+    widget.backController?._handler = _handleBack;
+    _webController.addListener(_onWebSessionsChanged);
     unawaited(_bootstrap());
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _consumeWebConnectionRequest();
+    });
+  }
+
+  bool _handleBack() {
+    if (_stage == _DevicesStage.invite) {
+      unawaited(_cancelInvitation());
+      return true;
+    }
+    if (_stage == _DevicesStage.join) {
+      setState(() => _stage = _DevicesStage.overview);
+      return true;
+    }
+    return false;
+  }
+
+  void _onWebSessionsChanged() {
+    if (mounted) setState(() {});
+    if (mounted) _consumeWebConnectionRequest();
+  }
+
+  void _consumeWebConnectionRequest() {
+    if (_webBusy || !_webController.hasPendingConnection) return;
+    final request = _webController.takeConnectionRequest();
+    if (request == null) return;
+    _webCodeController.text = request.input;
+    _preferredWebScope = request.preferredScope;
+    unawaited(_connectWebBrowser());
   }
 
   Future<void> _bootstrap() async {
@@ -149,6 +210,10 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
       if (widget.openNode == null) return;
       final node = _node ??= await widget.openNode!.call();
       node.localLabel = _localLabel;
+      node.clipboardReader ??= () async =>
+          (await Clipboard.getData('text/plain'))?.text ?? '';
+      node.clipboardWriter ??= (text) =>
+          Clipboard.setData(ClipboardData(text: text));
       node.invitationValidator = (sessionId, pairCode, relationship) =>
           _validatePairSession(sessionId, pairCode, relationship);
 
@@ -249,6 +314,7 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
 
   void _scheduleReceivedExpiry(NoiseLanNode node) {
     _receivedExpiryTimer?.cancel();
+    _clipboardSyncTimer?.cancel();
     final expiries = [
       ..._receivedViewNotes.map((note) => note.expiresAt),
       ..._personGrants.values.expand(
@@ -435,6 +501,9 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
       _outboundPair = null;
       _pairingRelationship = relationship;
     });
+    if (_scrollController.hasClients) {
+      _scrollController.jumpTo(0);
+    }
     try {
       final networks = await _discovery.localNetworks();
       final chosen = LanDiscoveryService.chooseNetworkAddress(
@@ -613,6 +682,9 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
       _showCameraNotice = false;
       _message = null;
     });
+    if (_scrollController.hasClients) {
+      _scrollController.jumpTo(0);
+    }
     await _loadAddresses();
   }
 
@@ -1081,7 +1153,12 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
     if (open == null) {
       throw StateError('Secure storage unavailable.');
     }
-    return open();
+    final node = await open();
+    node.clipboardReader ??= () async =>
+        (await Clipboard.getData('text/plain'))?.text ?? '';
+    node.clipboardWriter ??= (text) =>
+        Clipboard.setData(ClipboardData(text: text));
+    return node;
   }
 
   Future<List<String>> _candidateAddressesForPeer(_TrustedPeerView peer) async {
@@ -1709,6 +1786,9 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
 
   @override
   void dispose() {
+    if (widget.backController?._handler == _handleBack) {
+      widget.backController?._handler = null;
+    }
     _scanGeneration++;
     _stopInviteTimers();
     if (_inviteHoldsWakelock) {
@@ -1720,10 +1800,14 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
     unawaited(_viewOfferSubscription?.cancel());
     unawaited(_viewSavedSubscription?.cancel());
     _receivedExpiryTimer?.cancel();
+    _clipboardSyncTimer?.cancel();
     unawaited(_node?.stopListening());
     _radarController.dispose();
+    _webController.removeListener(_onWebSessionsChanged);
     _addressController.dispose();
     _inviteCodeController.dispose();
+    _webCodeController.dispose();
+    _scrollController.dispose();
     super.dispose();
   }
 
@@ -2435,10 +2519,39 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
               ),
             ),
             const SizedBox(height: 8),
+            SwitchListTile(
+              key: Key('peer-allow-clipboard-${peer.entry.peerId}'),
+              contentPadding: EdgeInsets.zero,
+              value: peer.entry.allowClipboard,
+              onChanged: _clipboardBusy
+                  ? null
+                  : (v) => _togglePeerClipboard(peer, v),
+              title: const Text('Allow Clipboard Get/Push'),
+              subtitle: const Text(
+                'Off by default · Let this paired device read or set clipboard',
+              ),
+            ),
+            const SizedBox(height: 6),
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: [
+                OutlinedButton.icon(
+                  key: Key('peer-get-clipboard-${peer.entry.peerId}'),
+                  onPressed: _clipboardBusy || _busy
+                      ? null
+                      : () => _pullClipboardFromPeer(peer),
+                  icon: const Icon(Icons.content_paste_go),
+                  label: const Text('Get Clipboard'),
+                ),
+                OutlinedButton.icon(
+                  key: Key('peer-send-clipboard-${peer.entry.peerId}'),
+                  onPressed: _clipboardBusy || _busy
+                      ? null
+                      : () => _pushClipboardToPeer(peer),
+                  icon: const Icon(Icons.upload_outlined),
+                  label: const Text('Send Clipboard'),
+                ),
                 OutlinedButton.icon(
                   key: const Key('devices-check-nearby-btn'),
                   onPressed: _busy ? null : () => _checkPeerNearby(peer),
@@ -2459,10 +2572,904 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
     );
   }
 
+  Future<void> _connectWebBrowser() async {
+    final input = _webCodeController.text.trim();
+    if (input.isEmpty) {
+      setState(
+        () => _webMessage =
+            'Enter the 6-character code or paste the QR URL from PACT Web.',
+      );
+      return;
+    }
+    setState(() {
+      _webBusy = true;
+      _webMessage = 'Checking the browser code…';
+    });
+    WebPreparedSession? prepared;
+    try {
+      final node = _node ??= await _requireOpenNode();
+      prepared = await _webRelay.startPairing(input);
+      if (!mounted) {
+        prepared.wipeKeys();
+        return;
+      }
+      await _openWebApprovalDialog(node.repository, prepared);
+    } catch (e) {
+      prepared?.wipeKeys();
+      if (mounted) {
+        setState(
+          () => _webMessage = 'Could not open browser access choices. $e',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _webBusy = false);
+        _consumeWebConnectionRequest();
+      }
+    }
+  }
+
+  Future<void> _openWebApprovalDialog(
+    LocalItemRepository repo,
+    WebPreparedSession prepared,
+  ) async {
+    final folders = (await repo.listCollections('folder'))
+        .where((f) => !f.isLocked)
+        .toList(growable: false);
+    final unlockedIds = folders.map((f) => f.id).toSet();
+    final topics = (await repo.listCollections('topic'))
+        .where(
+          (t) => unlockedIds.contains(
+            t.parentFolderId ?? LocalItemRepository.inboxFolderId,
+          ),
+        )
+        .toList(growable: false);
+    final items = await repo.listCollectionItems();
+    if (!mounted) {
+      prepared.wipeKeys();
+      return;
+    }
+
+    final scopes = <String, WebSyncScope>{
+      'all_notes': WebSyncScope(
+        kind: WebSyncScopeKind.allNotes,
+        label: 'All active notes',
+      ),
+      for (final f in folders)
+        'folder:${f.id}': WebSyncScope(
+          kind: WebSyncScopeKind.folder,
+          targetId: f.id,
+          label: 'Folder · ${f.name}',
+        ),
+      for (final t in topics)
+        'topic:${t.id}': WebSyncScope(
+          kind: WebSyncScopeKind.topic,
+          targetId: t.id,
+          label: 'Topic · ${t.name}',
+        ),
+      for (final item in items.take(20))
+        'note:${item.id}': WebSyncScope(
+          kind: WebSyncScopeKind.singleNote,
+          targetId: item.id,
+          label: 'Single note · ${_singleLinePreview(item.body)}',
+        ),
+      'clipboard_only': const WebSyncScope(
+        kind: WebSyncScopeKind.clipboardOnly,
+        label: 'Clipboard sync only',
+      ),
+    };
+
+    final preferred = _preferredWebScope;
+    _preferredWebScope = null;
+    final preferredKey = switch (preferred?.kind) {
+      WebSyncScopeKind.allNotes => 'all_notes',
+      WebSyncScopeKind.folder => 'folder:${preferred!.targetId}',
+      WebSyncScopeKind.topic => 'topic:${preferred!.targetId}',
+      WebSyncScopeKind.singleNote => 'note:${preferred!.targetId}',
+      WebSyncScopeKind.clipboardOnly => 'clipboard_only',
+      null => null,
+    };
+    if (preferredKey != null && !scopes.containsKey(preferredKey)) {
+      if (preferred?.kind == WebSyncScopeKind.singleNote &&
+          await repo.activeTextNote(
+                preferred!.targetId!,
+                includeLocked: false,
+              ) !=
+              null) {
+        scopes[preferredKey] = preferred;
+      } else {
+        throw StateError(
+          'This note or folder is private or no longer available to share.',
+        );
+      }
+    }
+    if (!mounted) {
+      prepared.wipeKeys();
+      return;
+    }
+    var selectedKey = preferredKey ?? 'all_notes';
+    var allowCopy = false;
+    var accessMode = WebAccessMode.viewOnly;
+    var allowClipboard = selectedKey == 'clipboard_only';
+
+    final decision = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final theme = Theme.of(context);
+          final effectiveClip =
+              allowClipboard ||
+              accessMode == WebAccessMode.admin ||
+              selectedKey == 'clipboard_only';
+          return AlertDialog(
+            title: const Text('Confirm browser Safety Code'),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: theme.colorScheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Column(
+                      children: [
+                        Text(
+                          '12-DIGIT SAFETY CODE',
+                          style: theme.textTheme.labelSmall?.copyWith(
+                            letterSpacing: 1.1,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        SelectableText(
+                          prepared.safetyCode,
+                          key: const Key('web-safety-code-text'),
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.titleLarge?.copyWith(
+                            fontFamily: 'monospace',
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 1.2,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    'Only approve if all 12 digits match the browser screen.',
+                  ),
+                  const SizedBox(height: 14),
+                  DropdownButtonFormField<String>(
+                    key: const Key('web-scope-dropdown'),
+                    initialValue: selectedKey,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'What to share',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      for (final entry in scopes.entries)
+                        DropdownMenuItem(
+                          value: entry.key,
+                          child: Text(
+                            entry.value.label,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) {
+                        setDialogState(() {
+                          selectedKey = value;
+                          if (value == 'clipboard_only') {
+                            allowClipboard = true;
+                          }
+                        });
+                      }
+                    },
+                  ),
+                  if (items.isNotEmpty)
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton.icon(
+                        key: const Key('web-pick-any-note-btn'),
+                        onPressed: () async {
+                          final picked = await _pickAnyWebNote(repo);
+                          if (picked == null || !dialogContext.mounted) return;
+                          final key = 'note:${picked.id}';
+                          scopes[key] = WebSyncScope(
+                            kind: WebSyncScopeKind.singleNote,
+                            targetId: picked.id,
+                            label:
+                                'Single note · ${_singleLinePreview(picked.body)}',
+                          );
+                          setDialogState(() => selectedKey = key);
+                        },
+                        icon: const Icon(Icons.search, size: 18),
+                        label: const Text('Pick from all notes…'),
+                      ),
+                    ),
+                  const SizedBox(height: 10),
+                  DropdownButtonFormField<WebAccessMode>(
+                    key: const Key('web-access-mode-dropdown'),
+                    initialValue: accessMode,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Browser access level',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      for (final mode in WebAccessMode.values)
+                        DropdownMenuItem(
+                          value: mode,
+                          child: Text(switch (mode) {
+                            WebAccessMode.viewOnly =>
+                              'View only (read + Refresh)',
+                            WebAccessMode.reviewWrite =>
+                              'Review & save (popup approval on phone)',
+                            WebAccessMode.admin =>
+                              'Admin (write + refresh + clipboard)',
+                          }, overflow: TextOverflow.ellipsis),
+                        ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) {
+                        setDialogState(() {
+                          accessMode = value;
+                          if (value == WebAccessMode.admin) {
+                            allowCopy = true;
+                            allowClipboard = true;
+                          }
+                        });
+                      }
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  SwitchListTile(
+                    key: const Key('web-allow-copy-switch'),
+                    contentPadding: EdgeInsets.zero,
+                    value: allowCopy,
+                    onChanged: (v) => setDialogState(() => allowCopy = v),
+                    title: const Text('Allow "Copy text" in browser'),
+                  ),
+                  SwitchListTile(
+                    key: const Key('web-allow-clipboard-switch'),
+                    contentPadding: EdgeInsets.zero,
+                    value: effectiveClip,
+                    onChanged:
+                        accessMode == WebAccessMode.admin ||
+                            selectedKey == 'clipboard_only'
+                        ? null
+                        : (v) => setDialogState(() => allowClipboard = v),
+                    title: const Text('Allow Shared Clipboard Sync'),
+                    subtitle: Text(
+                      accessMode == WebAccessMode.admin
+                          ? 'Included in Admin access'
+                          : 'Let browser pull or push clipboard text',
+                    ),
+                  ),
+                  Text(
+                    'Tasks, Recycle Bin, locked private folders, and photo files never leave this device.',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                key: const Key('web-deny-btn'),
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: const Text('Deny'),
+              ),
+              FilledButton(
+                key: const Key('web-approve-btn'),
+                onPressed: () => Navigator.of(dialogContext).pop(true),
+                child: Text('Approve ${accessMode.label}'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+
+    if (decision != true) {
+      await _webRelay.deny(prepared);
+      if (mounted) {
+        setState(() => _webMessage = 'Browser request declined.');
+      }
+      return;
+    }
+
+    final scope = scopes[selectedKey]!;
+    final notes = await loadScopedWebNotes(repo, scope);
+    final effectiveClipboard =
+        allowClipboard ||
+        accessMode == WebAccessMode.admin ||
+        scope.kind == WebSyncScopeKind.clipboardOnly;
+    final active = await _webRelay.approveAndSend(
+      prepared: prepared,
+      scope: scope,
+      allowCopy: allowCopy,
+      accessMode: accessMode,
+      allowClipboard: effectiveClipboard,
+      notes: notes,
+    );
+    if (!mounted) return;
+    _webCodeController.clear();
+    _webController.addSession(active);
+    setState(() {
+      _webMessage =
+          'Approved ${active.accessMode.label} for ${active.scope.label} (${active.syncedCount} notes).';
+    });
+  }
+
+  Future<LocalItem?> _pickAnyWebNote(LocalItemRepository repo) async {
+    final search = TextEditingController();
+    try {
+      return await showModalBottomSheet<LocalItem>(
+        context: context,
+        isScrollControlled: true,
+        builder: (sheetCtx) => StatefulBuilder(
+          builder: (context, setSheet) => Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextField(
+                  controller: search,
+                  decoration: const InputDecoration(
+                    prefixIcon: Icon(Icons.search),
+                    labelText: 'Search all active notes',
+                    border: OutlineInputBorder(),
+                  ),
+                  onChanged: (_) => setSheet(() {}),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  height: 300,
+                  child: FutureBuilder<List<LocalItem>>(
+                    future: repo.listCollectionItems(query: search.text),
+                    builder: (context, snap) {
+                      final list = snap.data ?? const [];
+                      if (list.isEmpty) {
+                        return const Center(child: Text('No matching notes.'));
+                      }
+                      return ListView.builder(
+                        itemCount: list.length,
+                        itemBuilder: (_, i) {
+                          final item = list[i];
+                          return ListTile(
+                            title: Text(
+                              _singleLinePreview(item.body),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            onTap: () => Navigator.of(sheetCtx).pop(item),
+                          );
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } finally {
+      search.dispose();
+    }
+  }
+
+  static String _singleLinePreview(String body) {
+    final flat = body.replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (flat.isEmpty) return '(empty)';
+    return flat.length <= 36 ? flat : '${flat.substring(0, 36)}…';
+  }
+
+  Future<void> _pushLatestToWeb(WebActiveBrowserSession session) async {
+    setState(() => _webBusy = true);
+    try {
+      final node = _node ??= await _requireOpenNode();
+      final notes = await loadScopedWebNotes(node.repository, session.scope);
+      final updated = await _webRelay.approveAndSend(
+        prepared: session.prepared,
+        scope: session.scope,
+        allowCopy: session.allowCopy,
+        accessMode: session.accessMode,
+        allowClipboard: session.allowClipboard,
+        notes: notes,
+        sendApprove: false,
+        previouslySentIds: session.lastPushedIds,
+      );
+      if (!mounted) return;
+      session.syncedCount = updated.syncedCount;
+      session.digest = updated.digest;
+      session.verifiedAt = updated.verifiedAt;
+      session.lastPushedIds = updated.lastPushedIds;
+      _webController.notifyUpdated();
+      setState(() {
+        _message =
+            'Sent ${updated.syncedCount} selected notes. Check the browser for its verified count.';
+      });
+    } catch (e) {
+      if (mounted) setState(() => _message = '$e');
+    } finally {
+      if (mounted) setState(() => _webBusy = false);
+    }
+  }
+
+  Future<void> _disconnectWebSession(WebActiveBrowserSession session) async {
+    setState(() => _webBusy = true);
+    try {
+      await _webController.removeAndRevoke(session);
+    } finally {
+      if (mounted) {
+        setState(() {
+          _webBusy = false;
+          _message = 'Disconnected browser session and wiped relay.';
+        });
+      }
+    }
+  }
+
+  Future<void> _copyWebUrl() async {
+    await Clipboard.setData(
+      const ClipboardData(text: WebRelayClient.defaultOrigin),
+    );
+    if (!mounted) return;
+    setState(() => _webUrlCopied = true);
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Copied PACT Web website URL.')),
+    );
+  }
+
+  Future<void> _showWebUrlQrDialog() async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        key: const Key('pact-web-qr-dialog'),
+        title: const Text('Scan PACT Web URL'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const QrCodeView(data: WebRelayClient.defaultOrigin, size: 196),
+            const SizedBox(height: 12),
+            SelectableText(
+              WebRelayClient.defaultOrigin,
+              textAlign: TextAlign.center,
+              style: Theme.of(dialogContext).textTheme.bodySmall
+                  ?.copyWith(fontFamily: 'monospace'),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  String _clipboardDigest(String text) =>
+      sha256.convert(utf8.encode(text)).toString();
+
+  Future<void> _togglePeerClipboard(_TrustedPeerView peer, bool allowed) async {
+    setState(() => _clipboardBusy = true);
+    try {
+      final node = _node ??= await _requireOpenNode();
+      await node.repository.setPeerClipboardAllowed(
+        peer.entry.peerId,
+        allowed: allowed,
+      );
+      final meta = await _peerStore.load();
+      await _refreshTrustedPeers(node, meta);
+      if (mounted) {
+        setState(() {
+          _message = allowed
+              ? 'Clipboard Get/Push enabled for ${peer.displayName}.'
+              : 'Clipboard Get/Push turned off for ${peer.displayName}.';
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _message = '$e');
+    } finally {
+      if (mounted) setState(() => _clipboardBusy = false);
+    }
+  }
+
+  Future<void> _pullClipboardFromPeer(_TrustedPeerView peer) async {
+    setState(() => _clipboardBusy = true);
+    try {
+      final node = _node ??= await _requireOpenNode();
+      final addr = await _resolveReachablePeerAddress(node, peer);
+      if (addr == null) {
+        throw StateError('${peer.displayName} could not be reached on Wi-Fi.');
+      }
+      final port = peer.hint?.port ?? NoiseLanNode.port;
+      final text = await node.pullClipboard(
+        addr,
+        peer.entry.peerId,
+        remotePort: port,
+      );
+      _lastClipboardHash = _clipboardDigest(text);
+      await Clipboard.setData(ClipboardData(text: text));
+      if (mounted) {
+        setState(() {
+          _message = text.isEmpty
+              ? '${peer.displayName} clipboard is empty.'
+              : 'Copied clipboard from ${peer.displayName}.';
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _message = '$e');
+    } finally {
+      if (mounted) setState(() => _clipboardBusy = false);
+    }
+  }
+
+  Future<void> _pushClipboardToPeer(_TrustedPeerView peer) async {
+    setState(() => _clipboardBusy = true);
+    try {
+      final data = await Clipboard.getData('text/plain');
+      final text = data?.text ?? '';
+      if (text.isEmpty) {
+        throw StateError('Local clipboard has no text to send.');
+      }
+      final node = _node ??= await _requireOpenNode();
+      final addr = await _resolveReachablePeerAddress(node, peer);
+      if (addr == null) {
+        throw StateError('${peer.displayName} could not be reached on Wi-Fi.');
+      }
+      final port = peer.hint?.port ?? NoiseLanNode.port;
+      await node.pushClipboard(addr, peer.entry.peerId, text, remotePort: port);
+      _lastClipboardHash = _clipboardDigest(text);
+      if (mounted) {
+        setState(() => _message = 'Sent clipboard to ${peer.displayName}.');
+      }
+    } catch (e) {
+      if (mounted) setState(() => _message = '$e');
+    } finally {
+      if (mounted) setState(() => _clipboardBusy = false);
+    }
+  }
+
+  Future<void> _pushClipboardNow() async {
+    setState(() => _clipboardBusy = true);
+    try {
+      final data = await Clipboard.getData('text/plain');
+      final text = data?.text ?? '';
+      if (text.isEmpty) {
+        throw StateError('Local clipboard has no text to send.');
+      }
+      _lastClipboardHash = _clipboardDigest(text);
+      var targets = 0;
+      if (_webController.sessions.any(
+        (s) => s.allowClipboard || s.accessMode == WebAccessMode.admin,
+      )) {
+        await _webController.sendClipboardToSessions(text);
+        targets++;
+      }
+      final node = _node;
+      if (node != null) {
+        for (final peer in _trustedPeers) {
+          if (!peer.entry.allowClipboard) continue;
+          final addr = (peer.hint?.addresses ?? const []).firstOrNull;
+          if (addr == null) continue;
+          try {
+            await node.pushClipboard(
+              addr,
+              peer.entry.peerId,
+              text,
+              remotePort: peer.hint?.port ?? NoiseLanNode.port,
+            );
+            targets++;
+          } catch (_) {}
+        }
+      }
+      if (mounted) {
+        setState(() {
+          _message = targets == 0
+              ? 'Enable Clipboard Sync on a PACT Web session or paired device first.'
+              : 'Sent clipboard to connected target(s).';
+        });
+      }
+    } catch (e) {
+      if (mounted) setState(() => _message = '$e');
+    } finally {
+      if (mounted) setState(() => _clipboardBusy = false);
+    }
+  }
+
+  void _toggleClipboardAutoSync(bool enabled) {
+    _clipboardSyncTimer?.cancel();
+    _clipboardSyncTimer = null;
+    setState(() => _clipboardSyncEnabled = enabled);
+    if (!enabled) return;
+    _clipboardSyncTimer = Timer.periodic(
+      const Duration(seconds: 2),
+      (_) => unawaited(_pollAndSyncClipboard()),
+    );
+  }
+
+  Future<void> _pollAndSyncClipboard() async {
+    if (!_clipboardSyncEnabled || _clipboardBusy) return;
+    try {
+      final data = await Clipboard.getData('text/plain');
+      final text = data?.text ?? '';
+      if (text.isEmpty) return;
+      final digest = _clipboardDigest(text);
+      if (digest == _lastClipboardHash) return;
+      _lastClipboardHash = digest;
+      await _webController.sendClipboardToSessions(text);
+      final node = _node;
+      if (node != null) {
+        for (final peer in _trustedPeers) {
+          if (!peer.entry.allowClipboard) continue;
+          final addr = (peer.hint?.addresses ?? const []).firstOrNull;
+          if (addr == null) continue;
+          try {
+            await node.pushClipboard(
+              addr,
+              peer.entry.peerId,
+              text,
+              remotePort: peer.hint?.port ?? NoiseLanNode.port,
+            );
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+  }
+
+  Widget _buildPactWebCard(ThemeData theme) {
+    final activeSessions = _webController.sessions;
+    final hasAnyClipboardTarget =
+        activeSessions.any(
+          (s) => s.allowClipboard || s.accessMode == WebAccessMode.admin,
+        ) ||
+        _trustedPeers.any((p) => p.entry.allowClipboard);
+
+    return Card.outlined(
+      child: Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('PACT Web (Browser Sync)', style: theme.textTheme.titleLarge),
+            const SizedBox(height: 6),
+            const Text(
+              'Use on any computer or phone without installing PACT. Open the website below, then enter the 6-character code or paste the QR URL.',
+            ),
+            const SizedBox(height: 10),
+            InkWell(
+              key: const Key('pact-web-url-box'),
+              borderRadius: BorderRadius.circular(10),
+              onTap: _copyWebUrl,
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.surfaceContainerHigh,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: theme.colorScheme.outlineVariant),
+                ),
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.public,
+                      size: 18,
+                      color: theme.colorScheme.primary,
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            _webUrlCopied
+                                ? 'Website URL · Copied ✓'
+                                : 'Website URL (tap to copy)',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: _webUrlCopied
+                                  ? theme.colorScheme.primary
+                                  : theme.colorScheme.onSurfaceVariant,
+                              fontWeight: _webUrlCopied
+                                  ? FontWeight.w700
+                                  : FontWeight.normal,
+                            ),
+                          ),
+                          const SelectableText(
+                            WebRelayClient.defaultOrigin,
+                            style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      key: const Key('pact-web-copy-url'),
+                      tooltip: 'Copy website URL',
+                      onPressed: _copyWebUrl,
+                      icon: Icon(
+                        _webUrlCopied ? Icons.check : Icons.copy,
+                        size: 18,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                OutlinedButton.icon(
+                  key: const Key('pact-web-open-url'),
+                  onPressed: () => unawaited(
+                    _systemBridge.openHttpsUrl(WebRelayClient.defaultOrigin),
+                  ),
+                  icon: const Icon(Icons.open_in_browser, size: 17),
+                  label: const Text('Open'),
+                ),
+                OutlinedButton.icon(
+                  key: const Key('pact-web-share-url'),
+                  onPressed: () => unawaited(
+                    _systemBridge.shareText(WebRelayClient.defaultOrigin),
+                  ),
+                  icon: const Icon(Icons.share_outlined, size: 17),
+                  label: const Text('Share'),
+                ),
+                OutlinedButton.icon(
+                  key: const Key('pact-web-qr-url'),
+                  onPressed: _showWebUrlQrDialog,
+                  icon: const Icon(Icons.qr_code, size: 17),
+                  label: const Text('QR'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              key: const Key('web-sync-code-field'),
+              controller: _webCodeController,
+              enabled: !_webBusy,
+              decoration: InputDecoration(
+                labelText: '6-character code or PACT Web QR URL',
+                hintText: 'e.g. K7M9QP or https://.../connect/v1?...',
+                border: const OutlineInputBorder(),
+                suffixIcon: IconButton(
+                  tooltip: 'Paste from clipboard',
+                  onPressed: _webBusy
+                      ? null
+                      : () async {
+                          final data = await Clipboard.getData('text/plain');
+                          final text = data?.text?.trim() ?? '';
+                          if (text.isNotEmpty) {
+                            _webCodeController.text = text;
+                          }
+                        },
+                  icon: const Icon(Icons.content_paste),
+                ),
+              ),
+              textCapitalization: TextCapitalization.characters,
+            ),
+            const SizedBox(height: 10),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: FilledButton.icon(
+                key: const Key('web-connect-btn'),
+                onPressed: _webBusy ? null : _connectWebBrowser,
+                icon: const Icon(Icons.qr_code_2),
+                label: Text(_webBusy ? 'Connecting…' : 'Connect browser'),
+              ),
+            ),
+            if (hasAnyClipboardTarget || _clipboardSyncEnabled) ...[
+              const SizedBox(height: 12),
+              SwitchListTile(
+                key: const Key('clipboard-autosync-switch'),
+                contentPadding: EdgeInsets.zero,
+                value: _clipboardSyncEnabled,
+                onChanged: _toggleClipboardAutoSync,
+                title: const Text('Live Clipboard Sync (while PACT is open)'),
+                subtitle: const Text(
+                  'Copies made while PACT is open sync across enabled devices and PACT Web. Android 10+ limits silent reads when PACT is in the background.',
+                ),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: OutlinedButton.icon(
+                  key: const Key('web-send-clipboard-btn'),
+                  onPressed: _clipboardBusy ? null : _pushClipboardNow,
+                  icon: const Icon(Icons.content_paste_go, size: 17),
+                  label: const Text('Send Clipboard Now'),
+                ),
+              ),
+            ],
+            if (_webMessage != null) ...[
+              const SizedBox(height: 8),
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  _webMessage!,
+                  key: const Key('web-connection-result'),
+                  style: theme.textTheme.bodyMedium,
+                ),
+              ),
+            ],
+            for (final session in activeSessions) ...[
+              const SizedBox(height: 12),
+              Card.outlined(
+                key: Key('web-session-${session.sid}'),
+                child: Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        '${session.scope.label} · ${session.syncedCount} notes',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        '${session.accessMode.label} · '
+                        '${session.allowClipboard ? 'Clipboard allowed' : 'Clipboard off'} · '
+                        '${session.allowCopy ? 'Copy allowed' : 'Copy blocked'}',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                      const SizedBox(height: 8),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: _webBusy
+                                ? null
+                                : () => _pushLatestToWeb(session),
+                            icon: const Icon(Icons.sync),
+                            label: const Text('Push latest'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: _webBusy
+                                ? null
+                                : () => _disconnectWebSession(session),
+                            icon: const Icon(Icons.link_off),
+                            label: const Text('Disconnect'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildOverviewScreen(ThemeData theme) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        _buildPactWebCard(theme),
+        const SizedBox(height: 12),
         if (_trustedPeers.isNotEmpty) ...[
           for (final peer in _trustedPeers) ...[
             _buildTrustedCard(theme, peer),
@@ -2674,6 +3681,7 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 580),
         child: ListView(
+          controller: _scrollController,
           shrinkWrap: true,
           padding: const EdgeInsets.all(20),
           children: [

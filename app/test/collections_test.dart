@@ -204,4 +204,80 @@ void main() {
       await directory.delete(recursive: true);
     }
   });
+
+  test('v13 hierarchical topics belong to parent folder and locked folders stay isolated', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'pact-folder-lock-',
+    );
+    try {
+      final repo = await LocalItemRepository.openAt(
+        '${directory.path}/items.sqlite',
+      );
+      final work = await repo.createCollection('folder', 'Work');
+      final secret = await repo.createCollection(
+        'folder',
+        'Secret',
+        isLocked: true,
+      );
+      final sprint = await repo.createCollection(
+        'topic',
+        'Sprint',
+        parentFolderId: work.id,
+      );
+      final secretTopic = await repo.createCollection(
+        'topic',
+        'Keys',
+        parentFolderId: secret.id,
+      );
+      expect(sprint.parentFolderId, work.id);
+      expect(secretTopic.parentFolderId, secret.id);
+      expect(
+        (await repo.listCollections(
+          'topic',
+          parentFolderId: work.id,
+        )).map((t) => t.id),
+        [sprint.id],
+      );
+
+      final workNote = await repo.createTextInFolder('Public plan', work.id);
+      final secretNote = await repo.createTextInFolder(
+        'Private detail',
+        secret.id,
+      );
+
+      // Locked folder notes are excluded from All notes, default queries, and peer journal.
+      expect((await repo.listItems()).map((i) => i.id), [workNote.id]);
+      expect(await repo.listCollectionItems(folderId: secret.id), isEmpty);
+      expect(
+        (await repo.listCollectionItems(
+          folderId: secret.id,
+          allowLocked: true,
+        )).map((i) => i.id),
+        [secretNote.id],
+      );
+
+      final changesBeforePaste = await repo.localChangesAfter(0);
+      expect(
+        changesBeforePaste.map((c) => c.snapshot['body']).whereType<String>(),
+        allOf(contains('Public plan'), isNot(contains('Private detail'))),
+      );
+      expect(
+        changesBeforePaste.map((c) => c.itemId),
+        isNot(contains(secretNote.id)),
+      );
+
+      // Pasting identical text to an item inside a locked folder does not leak its existence.
+      expect(await repo.pasteTextIfAbsent('Private detail'), isTrue);
+
+      // Deleting a secret note hides it from Recycle Bin while folder stays locked.
+      await repo.delete(secretNote.id);
+      expect(await repo.listBin(), isEmpty);
+      await repo.setFolderLocked(secret.id, locked: false);
+      expect((await repo.listBin()).map((b) => b.id), [secretNote.id]);
+
+      await repo.close();
+    } finally {
+      await directory.delete(recursive: true);
+    }
+  });
 }

@@ -50,7 +50,7 @@ test('server issues a bound, scannable, two-minute pending request with no note 
   const { origin } = await fixture({ now: () => time });
   const home = await fetch(origin);
   assert.equal(home.status, 200);
-  assert.match(await home.text(), /Connection preview/);
+  assert.match(await home.text(), /PACT Web/);
   assert.match(home.headers.get('content-security-policy'), /frame-ancestors 'none'/);
   assert.equal(home.headers.get('cache-control'), 'no-store');
 
@@ -71,7 +71,7 @@ test('server issues a bound, scannable, two-minute pending request with no note 
 
   const phonePath = await fetch(result.challenge);
   assert.equal(phonePath.status, 200);
-  assert.match(await phonePath.text(), /Phone approval is coming next/);
+  assert.match(await phonePath.text(), /Open PACT on this device/);
   assert.equal((await fetch(`${origin}/api/notes`, { headers: { Origin: origin } })).status, 404);
 
   const statusUrl = `${origin}/api/pending/${result.sid}`;

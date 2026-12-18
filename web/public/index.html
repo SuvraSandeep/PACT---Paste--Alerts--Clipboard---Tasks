@@ -4,28 +4,142 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>PACT Web · Connection preview</title>
+  <title>PACT Web · Encrypted Notes Relay</title>
   <link rel="stylesheet" href="/app.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
   <main class="page">
-    <header class="top"><div class="brand"><span class="mark" aria-hidden="true"></span>PACT <span>Web</span></div><span class="preview">Connection preview</span></header>
-    <section class="hero" aria-labelledby="title">
-      <p class="eyebrow">A first step toward browser access</p>
-      <h1 id="title">Connect your browser</h1>
-      <p>PACT creates a private, short-lived request for this browser. Your phone must separately approve it before any note can be shown.</p>
+    <header class="top">
+      <div class="brand">
+        <span class="mark" aria-hidden="true"></span>
+        <span>PACT <em>Web</em></span>
+      </div>
+      <div class="top-right">
+        <span id="conn-pill" class="pill" role="status" aria-live="polite">Starting…</span>
+        <button id="header-disconnect" class="secondary small" type="button" hidden>Disconnect</button>
+      </div>
+    </header>
+
+    <section id="pairing-panel">
+      <section class="hero" aria-labelledby="title">
+        <p class="eyebrow">Device-approved · End-to-end encrypted</p>
+        <h1 id="title">Sync your PACT notes here</h1>
+        <p>Scan this QR or enter the 6-character code inside your PACT app, compare the 12-digit Safety Code, and pick the notes, access level, or clipboard sync to share on this browser.</p>
+      </section>
+
+      <section class="panel" aria-label="Pair browser with PACT">
+        <div class="status-line">
+          <span id="status-dot" class="status-dot" aria-hidden="true"></span>
+          <strong id="status" role="status" aria-live="polite">Creating a request…</strong>
+        </div>
+
+        <div id="qr-section">
+          <div class="qr-frame">
+            <img id="qr" alt="PACT browser pairing QR code" hidden>
+            <div id="qr-placeholder" class="placeholder">Preparing secure key…</div>
+          </div>
+
+          <div id="short-code-box" class="code-box" hidden>
+            <span class="code-label">Or enter code in PACT → Devices → Web Sync</span>
+            <div class="code-row">
+              <strong id="short-code" class="short-code" aria-label="Six character pairing code">------</strong>
+              <button id="copy-code" class="secondary small" type="button">Copy code</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="safety-box" class="safety-box" hidden>
+          <p class="safety-title">Confirm this Safety Code on your PACT device</p>
+          <strong id="safety-code" class="safety-code" aria-label="12-digit safety code">000 000 000 000</strong>
+          <p class="safety-hint">Approve in PACT only if all 12 digits match exactly.</p>
+        </div>
+
+        <p id="timer" class="timer">Code expires in 2:00</p>
+        <p id="origin" class="origin"></p>
+
+        <div class="actions">
+          <button id="new-code" type="button">New QR / code</button>
+          <button id="cancel" class="secondary" type="button" disabled>Cancel</button>
+        </div>
+
+        <p id="message" class="message" role="status" aria-live="polite"></p>
+      </section>
+
+      <aside class="notice">
+        <strong>Encrypted &amp; device-controlled by design</strong>
+        <p>After approval, this browser tab keeps its session key and approved scope in temporary tab storage so a refresh can reconnect. Disconnect wipes them immediately; the relay expires sessions when inactive. Tasks, Recycle Bin, locked Private Folders, and photo files are never sent to PACT Web.</p>
+      </aside>
     </section>
-    <section class="panel" aria-label="Pending browser request">
-      <div class="status-line"><span class="status-dot" aria-hidden="true"></span><strong id="status" role="status" aria-live="polite">Creating a request…</strong></div>
-      <div class="qr-frame"><img id="qr" alt="PACT browser request QR code" hidden><div id="qr-placeholder" class="placeholder">Preparing a secure request…</div></div>
-      <p id="timer" class="timer">Code will expire in 2:00</p>
-      <p id="origin" class="origin"></p>
-      <div class="actions"><button id="new-code" type="button">Get a new code</button><button id="cancel" class="secondary" type="button" disabled>Cancel request</button></div>
-      <p id="message" class="message" role="status" aria-live="polite"></p>
+
+    <section id="notes-panel" hidden aria-label="Synced PACT notes">
+      <div class="scope-card">
+        <div class="scope-top">
+          <div class="badges">
+            <span id="scope-badge" class="badge primary">All active notes</span>
+            <span id="access-badge" class="badge muted">Read-only</span>
+            <span id="copy-policy-badge" class="badge muted">Copy blocked</span>
+          </div>
+          <span id="transport-badge" class="transport-badge">Live relay</span>
+        </div>
+
+        <div class="scope-verify">
+          <strong id="verify-badge" role="status" aria-live="polite">Waiting for approval details…</strong>
+          <span id="session-count" class="count-label"></span>
+        </div>
+
+        <div class="toolbar">
+          <input id="search-input" type="search" placeholder="Filter synced notes…" aria-label="Filter synced notes" autocomplete="off">
+          <button id="refresh-btn" class="secondary" type="button">Refresh</button>
+          <button id="disconnect-btn" class="danger" type="button">Disconnect &amp; wipe</button>
+        </div>
+      </div>
+
+      <section id="clipboard-box" class="subcard" hidden aria-label="Live clipboard sync">
+        <div class="subcard-head">
+          <div>
+            <strong>Shared Clipboard</strong>
+            <p id="clipboard-status" class="subcard-hint">Pull the device clipboard or push text back to your connected device.</p>
+          </div>
+          <label class="toggle-inline">
+            <input id="clipboard-auto" type="checkbox">
+            <span>Auto-sync when tab focused</span>
+          </label>
+        </div>
+        <textarea id="clipboard-input" rows="3" placeholder="Clipboard text from this tab or your paired PACT device…"></textarea>
+        <div class="subcard-actions">
+          <button id="clipboard-pull" class="secondary small" type="button">Get Device Clipboard</button>
+          <button id="clipboard-push" class="small" type="button">Send to Device</button>
+          <button id="clipboard-copy" class="secondary small" type="button">Copy to Tab Clipboard</button>
+        </div>
+      </section>
+
+      <section id="compose-box" class="subcard" hidden aria-label="Create or propose note">
+        <div class="subcard-head">
+          <div>
+            <strong id="compose-heading">Write back to PACT</strong>
+            <p id="compose-hint" class="subcard-hint">Changes are end-to-end encrypted and sent directly to your PACT device.</p>
+          </div>
+          <span id="compose-status" class="subcard-status" hidden></span>
+        </div>
+        <div class="compose-grid">
+          <input id="compose-folder" type="text" placeholder="Folder name (optional, defaults to Inbox)" autocomplete="off">
+          <textarea id="compose-body" rows="3" placeholder="Write a note to send to PACT…"></textarea>
+        </div>
+        <div class="subcard-actions">
+          <button id="compose-submit" type="button">Send note</button>
+          <button id="compose-cancel" class="secondary small" type="button" hidden>Cancel edit</button>
+        </div>
+      </section>
+
+      <p id="notes-status" class="notes-status" role="status" aria-live="polite" hidden></p>
+      <div id="empty-notes" class="empty-state" hidden>No notes to show yet.</div>
+      <div id="notes-list" class="notes-grid" role="list"></div>
     </section>
-    <aside class="notice"><strong>What works in this preview</strong><p>The server issues a unique, short-lived pending ID and this is a real scannable QR. Phone approval, safety-code comparison, browser note access and sync are still being built. Scanning the code does not share data.</p></aside>
-    <footer>PACT Web uses no account on this computer. This preview keeps its browser key in memory and stores no notes.</footer>
+
+    <footer>
+      PACT Web keeps approved notes in this tab until you disconnect or its session expires.
+    </footer>
   </main>
 </body>
 </html>

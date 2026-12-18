@@ -31,6 +31,7 @@ class WebPairingChallenge {
     String raw, {
     required String trustedOrigin,
     DateTime? now,
+    Duration clockSkewTolerance = Duration.zero,
   }) {
     if (raw.isEmpty ||
         raw.length > maximumUriLength ||
@@ -91,8 +92,10 @@ class WebPairingChallenge {
     final expiresAtSeconds = int.parse(expiryText);
     final currentSeconds =
         (now ?? DateTime.now().toUtc()).toUtc().millisecondsSinceEpoch ~/ 1000;
-    final maxSeconds = currentSeconds + pendingLifetime.inSeconds;
-    if (expiresAtSeconds <= currentSeconds || expiresAtSeconds > maxSeconds) {
+    final skew = clockSkewTolerance.inSeconds;
+    final maxSeconds = currentSeconds + pendingLifetime.inSeconds + skew;
+    if (expiresAtSeconds <= currentSeconds - skew ||
+        expiresAtSeconds > maxSeconds) {
       throw const FormatException('PACT Web request expired or is not active.');
     }
 

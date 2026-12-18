@@ -1,12 +1,13 @@
 # Release history
 
-PACT has 24 historical preview versions. **v12.0.0-preview.1 is the recommended preview**. The other 23 are legacy archives for transparency, not supported update paths. Older APK signing, data migration and physical acceptance differ or remain unverified. Do not uninstall a current PACT app or clear its data to try an older build.
+PACT now has 25 public preview versions. **v15.5.0-preview.1 is the newest experimental prerelease.** The earlier 24 previews are archives; they are not validated update paths. Android signing, data migration and physical acceptance differ or remain unverified. Do not uninstall a current PACT app or clear its data to try an older build.
 
-Each public release has its original four assets (Android APK, Windows ZIP and two SHA-256 files) and a clean source tag containing the app source for that version. Private development history and signing material are excluded.
+The v15.5 release has a signed Android APK, unsigned Windows ZIP and SHA256SUMS.txt. Earlier releases retain their original four assets. Each public tag has a curated source snapshot without private development history or signing material.
 
 | Version | Original publication date | Status |
 | --- | --- | --- |
-| [v12.0.0-preview.1](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v12.0.0-preview.1) | 2026-12-05 | Current preview; device acceptance pending |
+| [v15.5.0-preview.1](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v15.5.0-preview.1) | 2026-12-19 | Newest experimental prerelease; physical acceptance pending |
+| [v12.0.0-preview.1](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v12.0.0-preview.1) | 2026-12-05 | Earlier preview; device acceptance pending |
 | [v11.0.0-preview.1](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v11.0.0-preview.1) | 2026-12-04 | Legacy archive; do not use as an update |
 | [v10.0.0-preview.1](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v10.0.0-preview.1) | 2026-12-03 | Legacy archive; do not use as an update |
 | [v9.0.0-preview.1](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v9.0.0-preview.1) | 2026-12-03 | Legacy archive; do not use as an update |

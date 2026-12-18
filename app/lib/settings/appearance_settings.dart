@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
-enum PactTheme { system, light, dark, neon, forest, sunset }
+enum PactTheme { system, light, dark, neon, forest, sunset, cyberpunk }
 
 enum PactTextAlignment { left, center, right }
 

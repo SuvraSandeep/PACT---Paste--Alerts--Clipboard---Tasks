@@ -375,7 +375,7 @@ void main() {
 
       expect(find.text('PACT'), findsOneWidget);
       expect(
-        find.text('Nothing saved yet. Tap New Note below to capture.'),
+        find.text('Nothing saved yet. Tap New Note to capture.'),
         findsOneWidget,
       );
       await tester.tap(find.byKey(const Key('new-note')));
@@ -458,7 +458,7 @@ void main() {
     await tester.tap(find.text('Discard'));
     await tester.pumpAndSettle();
     expect(store.items, isEmpty);
-    expect(find.text('Your notes'), findsOneWidget);
+    expect(find.text('All notes'), findsWidgets);
   });
 
   testWidgets('Devices session state survives tab changes', (tester) async {
@@ -496,13 +496,13 @@ void main() {
   );
 
   testWidgets(
-    'Floating capture capsule, quick checklist, and category filters work',
+    'Sidebar keeps Notes and To-Do separate, supports category filters and New To-Do',
     (tester) async {
       final store = _MemoryStore();
       await store.createText(
         'Socket sample\nfinal s = await Socket.connect(ip, 43127);',
       );
-      await store.createText('Sprint tasks\n[x] Handshake\n[ ] Gutter numbers');
+      await store.createText('[x] Handshake\n[ ] Gutter numbers');
       await tester.pumpWidget(
         PactApp(
           openRepository: () async => store,
@@ -511,22 +511,31 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.byKey(const Key('floating-capture-capsule')), findsOneWidget);
-      expect(find.text('2'), findsOneWidget);
+      // Notes section excludes To-Do lists; no inline #todo filter inside Notes.
+      expect(find.byKey(const Key('floating-capture-capsule')), findsNothing);
+      expect(find.byKey(const Key('sidebar-collapse-btn')), findsOneWidget);
       expect(find.text('#code'), findsNWidgets(2));
-      expect(find.text('#todo'), findsNWidgets(2));
-      expect(find.text('1 of 2 complete'), findsOneWidget);
+      expect(find.text('1 of 2 complete'), findsNothing);
 
-      await tester.tap(find.byKey(const Key('quick-checklist')));
+      await tester.tap(find.byKey(const Key('sidebar-view-code')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('note-editor-body')), findsOneWidget);
-      expect(
-        tester
-            .widget<TextField>(find.byKey(const Key('note-editor-body')))
-            .controller!
-            .text,
-        '[ ] \n[ ] ',
-      );
+      expect(find.textContaining('Socket sample'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('this-device-tab')));
+      await tester.pumpAndSettle();
+      expect(find.text('1 of 2 complete'), findsNothing);
+
+      // Dedicated To-Do section displays To-Do items separately and lets you add lines.
+      await tester.tap(find.byKey(const Key('sidebar-section-todo')));
+      await tester.pumpAndSettle();
+      expect(find.text('1 of 2 complete'), findsOneWidget);
+      expect(find.textContaining('Socket sample'), findsNothing);
+
+      await tester.tap(find.byKey(const Key('new-todo')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('note-editor-topic-name')), findsOneWidget);
+      expect(find.byKey(const Key('todo-line-check-0')), findsOneWidget);
+      expect(find.byKey(const Key('todo-line-text-0')), findsOneWidget);
     },
   );
 }

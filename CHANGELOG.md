@@ -1,15 +1,20 @@
 # Changelog
 
-## Unreleased experimental source
+## v15.5.0-preview.1 — 19 December 2026
 
-- Published a browser pending-QR and Cloudflare Worker candidate for code review. It is not deployed or connected to native approval and cannot transfer user content. See [web preview](docs/WEB_PREVIEW.md).
+Public experimental prerelease with signed Android APK, unsigned Windows ZIP and matching curated source.
 
-## v12.0.0-preview.1 — 2026-12-05
+- Added a separate To-Do section with line completion and an explicit note-name field currently labelled “Topic (Note name).”
+- Added the Photos filter over photo-bearing notes. It currently shows note cards as well as standalone photos; a photos-only view remains to be built.
+- Includes the v15.4 source paths for note photo attachments, opt-in clipboard sharing, NDEF smart tags and PACT Web access modes/refresh/review.
+- The PACT Web Worker is deployed. Phone/browser physical pairing and permission-tier acceptance are pending.
+- Local Flutter analysis, 117 Flutter tests, 15 Web tests and development-PC Windows launch passed. Android in-place update, two-device sync and protected-PC launch have not been accepted for this version.
 
-- Added Open files for editable `.txt` copies and JPEG/PNG/WebP photos up to 25 MiB.
-- Added photo preview/search and explicit owned-device Wi-Fi photo transfer with verification.
-- Selected folder/topic can be set at import; moving a photo afterward is unavailable.
-- Tasks and 30-day Bin recovery copies remain device-local. Video, browser note access, photo backup and person photo sharing are absent.
-- Automated CI and release checks passed; physical v12 update and photo acceptance remain open.
+See [release status](docs/STATUS.md) and [testing](docs/TESTING.md).
 
-Earlier development previews are available as [legacy archives](docs/RELEASE_HISTORY.md) with their original assets and curated source snapshots. They are not validated update paths or recommended installs.
+## v12.0.0-preview.1 — 5 December 2026
+
+- Added editable `.txt` copies, photo import/preview/search and explicit owned-device Wi-Fi photo transfer.
+- Tasks and 30-day Bin copies stayed device-local. Physical v12 acceptance remained pending.
+
+Earlier public previews are retained as [legacy archives](docs/RELEASE_HISTORY.md). They are not validated update paths.

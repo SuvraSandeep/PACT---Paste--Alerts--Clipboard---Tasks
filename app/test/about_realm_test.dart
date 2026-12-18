@@ -84,6 +84,11 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      final drawerBtn = find.byKey(const Key('mobile-drawer-btn'));
+      if (drawerBtn.evaluate().isNotEmpty) {
+        await tester.tap(drawerBtn);
+        await tester.pumpAndSettle();
+      }
       await tester.tap(find.byIcon(Icons.settings_outlined));
       await tester.pumpAndSettle();
 
@@ -98,7 +103,7 @@ void main() {
       );
 
       expect(find.byType(AboutRealmPage), findsOneWidget);
-      expect(find.text('v12.0'), findsOneWidget);
+      expect(find.text('v15.5'), findsOneWidget);
       expect(find.text('Suvra Sandeep Dwibedy'), findsOneWidget);
       expect(find.text('ENGINEER'), findsOneWidget);
       expect(find.text('suvra.stg@gmail.com'), findsOneWidget);

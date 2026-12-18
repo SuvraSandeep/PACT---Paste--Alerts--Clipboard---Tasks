@@ -32,6 +32,7 @@ class _CollectionStore implements LocalItemRepository {
     String query = '',
     String? folderId,
     String? topicId,
+    bool allowLocked = false,
   }) async =>
       (folderId == null || folderId == note.folderId) &&
           (topicId == null || note.topicIds.contains(topicId))
@@ -39,23 +40,46 @@ class _CollectionStore implements LocalItemRepository {
       : [];
 
   @override
-  Future<List<PactCollection>> listCollections(String kind) async =>
-      kind == 'folder' ? List.of(folders) : List.of(topics);
+  Future<List<PactCollection>> listCollections(
+    String kind, {
+    String? parentFolderId,
+  }) async => kind == 'folder'
+      ? List.of(folders)
+      : topics
+            .where(
+              (topic) =>
+                  parentFolderId == null ||
+                  topic.parentFolderId == parentFolderId,
+            )
+            .toList(growable: false);
 
   @override
   Future<List<LocalPhoto>> listPhotos({
     String query = '',
     String? folderId,
     String? topicId,
+    String? noteId,
     bool inBin = false,
+    bool allowLocked = false,
   }) async => const [];
 
   @override
-  Future<PactCollection> createCollection(String kind, String name) async {
+  Future<PactCollection> createCollection(
+    String kind,
+    String name, {
+    String? parentFolderId,
+    bool isLocked = false,
+    String? passcodeHash,
+  }) async {
     final collection = PactCollection(
-      id: 'fake-${folders.length}',
+      id: 'fake-${kind == 'folder' ? folders.length : topics.length}',
       name: name,
       kind: kind,
+      parentFolderId: kind == 'topic'
+          ? (parentFolderId ?? LocalItemRepository.inboxFolderId)
+          : null,
+      isLocked: kind == 'folder' && isLocked,
+      hasPasscode: kind == 'folder' && isLocked && passcodeHash != null,
     );
     (kind == 'folder' ? folders : topics).add(collection);
     return collection;
@@ -84,7 +108,65 @@ class _CollectionStore implements LocalItemRepository {
   Future<PeerNoteSnapshot?> latestTrustedPeerSnapshot() async => null;
 
   @override
+  Future<PactCollection> ensureSmartTagsFolder() async => const PactCollection(
+    id: LocalItemRepository.smartTagsFolderId,
+    name: 'Smart Tags',
+    kind: 'folder',
+  );
+
+  @override
+  Future<List<LocalPhoto>> photosForNote(
+    String noteId, {
+    bool allowLocked = false,
+  }) async => const [];
+
+  @override
+  Future<Map<String, List<LocalPhoto>>> photosForNotes(
+    List<String> noteIds, {
+    bool allowLocked = false,
+  }) async => const {};
+
+  @override
+  Future<void> attachPhotoToNote(String photoId, String noteId) async {}
+
+  @override
+  Future<void> detachPhotoFromNote(String photoId) async {}
+
+  @override
+  Future<void> setPeerClipboardAllowed(
+    String peerId, {
+    required bool allowed,
+  }) async {}
+
+  @override
+  Future<bool> isPeerClipboardAllowed(String peerId) async => false;
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _PhotoStore extends _CollectionStore {
+  _PhotoStore(super.note, this.photo);
+
+  final LocalPhoto photo;
+  bool deleted = false;
+  bool failDelete = false;
+
+  @override
+  Future<List<LocalPhoto>> listPhotos({
+    String query = '',
+    String? folderId,
+    String? topicId,
+    String? noteId,
+    bool inBin = false,
+    bool allowLocked = false,
+  }) async => deleted || inBin ? const [] : [photo];
+
+  @override
+  Future<void> movePhotoToBin(String id) async {
+    if (failDelete) throw StateError('Storage unavailable');
+    deleted = true;
+  }
 }
 
 void main() {
@@ -136,6 +218,86 @@ void main() {
       await tester.tap(find.byKey(const Key('organizer-save')));
       await tester.pumpAndSettle();
       expect(repository.note.folderId, folder.id);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      appearance.dispose();
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    }
+  });
+
+  testWidgets('photo deletion needs confirmation and reports storage failure', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(800, 950);
+    tester.view.devicePixelRatio = 1;
+    final repository = _PhotoStore(
+      LocalItem(
+        id: 'fake-note',
+        body: 'Fake note',
+        createdAt: DateTime.utc(2026),
+        isPinned: false,
+      ),
+      LocalPhoto(
+        id: 'fake-photo',
+        name: 'fake-photo.png',
+        mimeType: 'image/png',
+        byteLength: 1,
+        sha256Hex: 'fake',
+        createdAt: DateTime.utc(2026),
+        folderId: LocalItemRepository.inboxFolderId,
+        topicIds: const [],
+        filePath: 'missing-fake-photo.png',
+      ),
+    );
+    final appearance = AppearanceController(_AppearanceStore());
+    await appearance.load();
+    try {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: InboxPanel(
+              openRepository: () async => repository,
+              appearance: appearance,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final options = find.byTooltip('Photo options');
+      await tester.ensureVisible(options);
+      await tester.tap(options);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Move to Bin').last);
+      await tester.pumpAndSettle();
+      expect(find.text('Move photo to Recycle Bin?'), findsOneWidget);
+      expect(repository.deleted, isFalse);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(repository.deleted, isFalse);
+
+      repository.failDelete = true;
+      await tester.tap(options);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Move to Bin').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Move to Bin').last);
+      await tester.pumpAndSettle();
+      expect(repository.deleted, isFalse);
+      expect(
+        find.text('Could not move this photo to Bin. Try again.'),
+        findsOneWidget,
+      );
+
+      repository.failDelete = false;
+      await tester.tap(options);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Move to Bin').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Move to Bin').last);
+      await tester.pumpAndSettle();
+      expect(repository.deleted, isTrue);
+      expect(find.text('fake-photo.png'), findsNothing);
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
       appearance.dispose();

@@ -1,23 +1,26 @@
 # Releases and installation
 
-[Public GitHub Releases](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases) contain Android APKs, Windows ZIPs, matching SHA-256 files and notes. A public tag identifies the corresponding clean source snapshot. Use [v12](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v12.0.0-preview.1) for current testing; the [23 older releases](RELEASE_HISTORY.md) are legacy archives, not verified update paths.
-
-**18 December status:** The public v12 APK and Windows ZIP remain the matching pair in this repository. See [release status](STATUS.md) for the validation required before recommending a later public version.
+The newest candidate is [v15.5.0-preview.1](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v15.5.0-preview.1). It is a **prerelease**, with physical acceptance pending. [Older releases](RELEASE_HISTORY.md) are retained as archives.
 
 ## Android
 
-Install the **signed** APK over an existing signed PACT app to keep data. Do not uninstall or clear app data if Android reports package conflict. CI debug APKs use different signing and cannot update a signed install.
+Download `PACT-Android-15.5.0-preview.1.apk`. Its package ID is `io.github.suvrasandeep.pact`, versionCode 36, and it uses the established direct-install signing certificate. Install it **over** an existing signed PACT installation to preserve data. If Android reports a conflict, stop and report the exact error. Do not uninstall or clear app storage. A debug APK uses a different certificate and is not an update.
 
 ## Windows
 
-Extract the whole ZIP into one new folder. Keep `pact.exe`, DLLs and `data` together. The archive is unsigned; Smart App Control or company policy may block it. There is no trusted Windows installer yet. Do not disable protection solely for testing.
+Download `PACT-Windows-15.5.0-preview.1-unsigned.zip` and extract the entire archive into one folder. Run `pact.exe` with its DLLs and `data` folder alongside it. This ZIP is **unsigned**. Smart App Control or company policy may block it; there is no trusted installer yet. Do not change security settings solely for this preview.
 
-## Checksum
+## Browser
 
-Compare each downloaded file with its `.sha256` asset. In PowerShell:
+[Open PACT Web](https://pact-web-preview.suvra-stg.workers.dev) in a modern browser, then follow the QR/code flow in the phone app's Devices screen. Compare all 12 safety-code digits before approving. The Worker is deployed, but this exact phone/browser session and the access tiers have not passed physical acceptance. Use only fake data while testing.
 
-```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath '.\PACT-Android-v12.0.0-preview.1-signed.apk'
-```
+## Verify the downloads
 
-See [device acceptance](TESTING.md).
+The release includes `SHA256SUMS.txt`. Expected SHA-256 values:
+
+| Asset | SHA-256 |
+| --- | --- |
+| Android APK | `2dd0d48590d0d178081e034c1b6cbe92751e3bd4c33c4b9f311d7697e5030a9c` |
+| Windows ZIP | `2c54f8e4b268fb64c0e3dbb629fa9f8a126c556b8a5ae48c4456ba1a76f5bcbe` |
+
+On Windows, run `Get-FileHash -Algorithm SHA256 -LiteralPath '.\PACT-Android-15.5.0-preview.1.apk'` and compare the output. Public source tag and release assets represent the same v15.5 app/Web candidate. Android signing material is excluded from source. See [testing](TESTING.md) and [status](STATUS.md).
