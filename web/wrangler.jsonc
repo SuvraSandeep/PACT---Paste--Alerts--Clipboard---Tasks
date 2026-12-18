@@ -2,8 +2,18 @@
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "pact-web-preview",
   "main": "./cloudflare/worker.mjs",
-  "compatibility_date": "2026-12-06",
+  "compatibility_date": "2026-12-13",
   "workers_dev": true,
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "vars": {
+    "PACT_WEB_ORIGIN": "https://pact-web-preview.suvra-stg.workers.dev",
+    "PACT_ANDROID_CERT_SHA256": "F6:BE:A1:D0:FD:0A:62:D9:4E:37:83:29:B2:AF:FF:C7:82:33:15:0F:67:6F:1E:8C:91:71:9C:71:F4:28:B9:98"
+  },
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
@@ -11,7 +21,13 @@
     "html_handling": "none"
   },
   "durable_objects": {
-    "bindings": [{ "name": "PENDING", "class_name": "PendingSessions" }]
+    "bindings": [
+      { "name": "PENDING", "class_name": "PendingSessions" },
+      { "name": "SESSIONS", "class_name": "WebSyncSession" }
+    ]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["PendingSessions"] }]
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["PendingSessions"] },
+    { "tag": "v2", "new_sqlite_classes": ["WebSyncSession"] }
+  ]
 }

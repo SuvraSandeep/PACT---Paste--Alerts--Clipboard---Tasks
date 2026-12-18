@@ -1,5 +1,8 @@
 import 'dart:async';
+import 'dart:io';
+import 'dart:typed_data';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../data/local_item_repository.dart';
@@ -275,7 +278,82 @@ class NoteEditingController extends TextEditingController {
   }
 }
 
-/// A full-window editor for the current plain-text note format.
+class TodoLineEntry {
+  TodoLineEntry({required this.done, required this.text});
+  bool done;
+  String text;
+}
+
+final RegExp _todoLinePattern = RegExp(
+  r'^(\s*(?:[-*]\s+)?)\[([ xX])\](?:\s+(.*))?$',
+);
+
+/// Returns true when a stored item uses checklist/to-do line markers.
+bool isTodoNoteBody(String body) {
+  for (final rawLine in body.split('\n')) {
+    final trimmed = rawLine.trimLeft();
+    if (_todoLinePattern.hasMatch(trimmed)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Parses every line in [body] into interactive checkable entries. Plain text
+/// lines automatically become unchecked entries so any line can be marked done.
+List<TodoLineEntry> parseTodoLines(String body) {
+  if (body.isEmpty) return <TodoLineEntry>[];
+  final result = <TodoLineEntry>[];
+  for (final rawLine in body.split('\n')) {
+    final trimmedLeft = rawLine.trimLeft();
+    final match = _todoLinePattern.firstMatch(trimmedLeft);
+    if (match != null) {
+      final done = (match.group(2) ?? '').toLowerCase() == 'x';
+      final text = (match.group(3) ?? '').trimRight();
+      result.add(TodoLineEntry(done: done, text: text));
+    } else {
+      result.add(TodoLineEntry(done: false, text: rawLine.trimRight()));
+    }
+  }
+  return result;
+}
+
+/// Serializes [entries] using canonical `[ ] ` / `[x] ` lines.
+String serializeTodoLines(List<TodoLineEntry> entries) {
+  final formatted = <String>[];
+  for (final entry in entries) {
+    final clean = entry.text.trim();
+    if (clean.isEmpty) continue;
+    formatted.add('${entry.done ? '[x]' : '[ ]'} $clean');
+  }
+  return formatted.join('\n');
+}
+
+/// Ensures every non-empty line in a To-Do body uses `[ ] ` / `[x] ` markers.
+String normalizeTodoBody(String rawBody) {
+  final entries = parseTodoLines(rawBody);
+  final nonEmpty = entries.where((e) => e.text.trim().isNotEmpty).toList();
+  if (nonEmpty.isEmpty) return '';
+  return serializeTodoLines(nonEmpty);
+}
+
+class _TodoRowModel {
+  _TodoRowModel({required this.done, String text = ''})
+    : controller = TextEditingController(text: text),
+      focusNode = FocusNode();
+
+  bool done;
+  final TextEditingController controller;
+  final FocusNode focusNode;
+
+  void dispose() {
+    controller.dispose();
+    focusNode.dispose();
+  }
+}
+
+/// A full-window editor for Notes (plain/Markdown/code + Topic name) and To-Do
+/// lists (interactive line-by-line checkoff).
 class NoteEditorPage extends StatefulWidget {
   const NoteEditorPage({
     super.key,
@@ -287,6 +365,8 @@ class NoteEditorPage extends StatefulWidget {
     this.fileName,
     this.initialFolderId,
     this.initialTopicId,
+    this.initialTopicName,
+    this.isTodoMode = false,
   });
 
   final ItemStore repository;
@@ -297,6 +377,8 @@ class NoteEditorPage extends StatefulWidget {
   final String? fileName;
   final String? initialFolderId;
   final String? initialTopicId;
+  final String? initialTopicName;
+  final bool isTodoMode;
 
   @override
   State<NoteEditorPage> createState() => _NoteEditorPageState();
@@ -307,6 +389,9 @@ class _EditorTab {
     required this.id,
     this.item,
     this.fileName,
+    this.topicName = '',
+    this.savedTopicName = '',
+    this.isTodoMode = false,
     required this.savedBody,
     required this.draftBody,
     TextSelection? selection,
@@ -315,38 +400,45 @@ class _EditorTab {
   final String id;
   LocalItem? item;
   String? fileName;
+  String topicName;
+  String savedTopicName;
+  final bool isTodoMode;
   String savedBody;
   String draftBody;
   TextSelection selection;
   String? exportedText;
 
   bool get isDirty => item == null
-      ? draftBody.isNotEmpty && draftBody != exportedText
-      : draftBody != savedBody;
+      ? (draftBody.isNotEmpty && draftBody != exportedText) ||
+            topicName.trim().isNotEmpty
+      : draftBody != savedBody || topicName.trim() != savedTopicName.trim();
 
   String get displayTitle {
+    final topic = topicName.trim();
+    if (topic.isNotEmpty) {
+      return topic.length > 24 ? '${topic.substring(0, 24)}…' : topic;
+    }
     if (fileName != null && fileName!.trim().isNotEmpty) {
       return fileName!.trim();
-    }
-    for (final rawLine in draftBody.split('\n')) {
-      final trimmed = rawLine.trim();
-      if (trimmed.isNotEmpty) {
-        return trimmed.length > 20 ? '${trimmed.substring(0, 20)}…' : trimmed;
-      }
     }
     if (item?.isConflictCopy == true) {
       return 'Recovered edit';
     }
-    return 'New note';
+    if (item != null) {
+      return isTodoMode ? 'Untitled to-do' : 'Untitled note';
+    }
+    return isTodoMode ? 'New to-do' : 'New note';
   }
 }
 
 class _NoteEditorPageState extends State<NoteEditorPage> {
   late String _newFolderId =
       widget.initialFolderId ?? LocalItemRepository.inboxFolderId;
+  late String? _newTopicId = widget.initialTopicId;
   late final NoteEditingController _body = NoteEditingController(
     text: widget.item?.body ?? widget.initialText ?? '',
   );
+  late final TextEditingController _topicController = TextEditingController();
   late final UndoHistoryController _undoController = UndoHistoryController();
   late final FocusNode _editorFocusNode = FocusNode();
   late final ScrollController _editorScrollController = ScrollController();
@@ -356,11 +448,19 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
   int _nextTabSeq = 1;
   bool _anySavedInSession = false;
   bool _isPreviewMode = false;
+  bool _rawTodoTextMode = false;
+  bool _syncingTodoRows = false;
+  final List<_TodoRowModel> _todoRows = <_TodoRowModel>[];
+  List<PactCollection> _folders = const [];
+  List<PactCollection> _topics = const [];
 
   bool _saving = false;
   bool _exporting = false;
+  bool _attaching = false;
   bool _allowPop = false;
   String? _error;
+  List<LocalPhoto> _attachedPhotos = const [];
+  final List<({String name, Uint8List bytes})> _pendingAttachments = [];
 
   bool _showFindBar = false;
   bool _showReplace = false;
@@ -371,6 +471,146 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
 
   _EditorTab get _activeTab => _tabs[_activeTabIndex];
 
+  bool get _activeIsTodo => _tabs.isNotEmpty && _activeTab.isTodoMode;
+
+  static String _stripTxtExtension(String name) {
+    final trimmed = name.trim();
+    if (trimmed.toLowerCase().endsWith('.txt') && trimmed.length > 4) {
+      return trimmed.substring(0, trimmed.length - 4).trim();
+    }
+    return trimmed;
+  }
+
+  String _resolveTopicNameFromCollections(
+    LocalItem? item,
+    String? initialTopicId,
+    List<PactCollection> topics,
+  ) {
+    final ids =
+        item?.topicIds ??
+        (initialTopicId == null ? const <String>[] : <String>[initialTopicId]);
+    if (ids.isEmpty) return '';
+    final names = <String>[];
+    for (final id in ids) {
+      for (final t in topics) {
+        if (t.id == id && t.name.trim().isNotEmpty) {
+          names.add(t.name.trim());
+          break;
+        }
+      }
+    }
+    return names.join(' · ');
+  }
+
+  String _currentFolderName() {
+    final targetId = _tabs.isNotEmpty && _activeTab.item != null
+        ? _activeTab.item!.folderId
+        : _newFolderId;
+    for (final f in _folders) {
+      if (f.id == targetId) return f.name;
+    }
+    if (targetId == LocalItemRepository.smartTagsFolderId) {
+      return 'Smart Tags (NFC)';
+    }
+    return 'Inbox';
+  }
+
+  void _disposeTodoRows() {
+    for (final row in _todoRows) {
+      row.dispose();
+    }
+    _todoRows.clear();
+  }
+
+  void _rebuildTodoRowsFromBody(String bodyText) {
+    _syncingTodoRows = true;
+    try {
+      _disposeTodoRows();
+      final parsed = parseTodoLines(bodyText);
+      if (parsed.isEmpty) {
+        _todoRows.add(_TodoRowModel(done: false));
+      } else {
+        for (final entry in parsed) {
+          _todoRows.add(_TodoRowModel(done: entry.done, text: entry.text));
+        }
+      }
+    } finally {
+      _syncingTodoRows = false;
+    }
+  }
+
+  void _syncBodyFromTodoRows() {
+    if (_syncingTodoRows) return;
+    final entries = <TodoLineEntry>[
+      for (final row in _todoRows)
+        TodoLineEntry(done: row.done, text: row.controller.text),
+    ];
+    final nextBody = serializeTodoLines(entries);
+    if (_body.text != nextBody) {
+      _body.value = TextEditingValue(
+        text: nextBody,
+        selection: TextSelection.collapsed(offset: nextBody.length),
+      );
+    }
+    _syncActiveTabState();
+  }
+
+  void _onTodoRowTextChanged(int index, String value) {
+    if (value.contains('\n')) {
+      final splitLines = value
+          .replaceAll('\r\n', '\n')
+          .split('\n')
+          .where((l) => l.trim().isNotEmpty)
+          .toList();
+      if (splitLines.isEmpty) {
+        _todoRows[index].controller.text = '';
+      } else {
+        setState(() {
+          _todoRows[index].controller.text = splitLines.first.trim();
+          var insertAt = index + 1;
+          for (var i = 1; i < splitLines.length; i++) {
+            final parsed = parseTodoLines(splitLines[i]).first;
+            _todoRows.insert(
+              insertAt,
+              _TodoRowModel(done: parsed.done, text: parsed.text),
+            );
+            insertAt++;
+          }
+        });
+        _syncBodyFromTodoRows();
+        return;
+      }
+    }
+    _syncBodyFromTodoRows();
+    if (mounted) setState(() {});
+  }
+
+  void _addTodoRow({int? afterIndex, bool requestFocus = true}) {
+    final newRow = _TodoRowModel(done: false);
+    final insertIndex = afterIndex == null ? _todoRows.length : afterIndex + 1;
+    setState(() {
+      _todoRows.insert(insertIndex.clamp(0, _todoRows.length), newRow);
+    });
+    _syncBodyFromTodoRows();
+    if (requestFocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) newRow.focusNode.requestFocus();
+      });
+    }
+  }
+
+  void _removeTodoRow(int index) {
+    if (index < 0 || index >= _todoRows.length) return;
+    setState(() {
+      final removed = _todoRows.removeAt(index);
+      removed.dispose();
+      if (_todoRows.isEmpty) {
+        _todoRows.add(_TodoRowModel(done: false));
+      }
+    });
+    _syncBodyFromTodoRows();
+  }
+
   void _toggleFindBar() {
     setState(() {
       _showFindBar = !_showFindBar;
@@ -380,6 +620,10 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
         _replaceController.clear();
       } else {
         if (_isPreviewMode) _isPreviewMode = false;
+        if (_activeIsTodo && !_rawTodoTextMode) {
+          _syncBodyFromTodoRows();
+          _rawTodoTextMode = true;
+        }
         _findFocusNode.requestFocus();
       }
     });
@@ -431,17 +675,475 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
   void initState() {
     super.initState();
     final initialBody = widget.item?.body ?? widget.initialText ?? '';
+    final initialTopic = (widget.initialTopicName ?? '').trim().isNotEmpty
+        ? widget.initialTopicName!.trim()
+        : (widget.fileName != null && widget.fileName!.trim().isNotEmpty
+              ? _stripTxtExtension(widget.fileName!)
+              : '');
+    final isTodo =
+        widget.isTodoMode ||
+        (widget.item != null && isTodoNoteBody(widget.item!.body));
+    _topicController.text = initialTopic;
     _tabs.add(
       _EditorTab(
         id: 'tab-0',
         item: widget.item,
         fileName: widget.fileName,
+        topicName: initialTopic,
+        savedTopicName: widget.item == null ? '' : initialTopic,
+        isTodoMode: isTodo,
         savedBody: widget.item?.body ?? '',
         draftBody: initialBody,
       ),
     );
+    if (isTodo) {
+      _rebuildTodoRowsFromBody(initialBody);
+    }
+    _topicController.addListener(_onTopicChanged);
     _body.addListener(_onBodyOrSelectionChanged);
     _editorScrollController.addListener(_syncGutterScroll);
+    unawaited(_loadAttachments());
+    unawaited(_loadCollectionMetadata());
+  }
+
+  void _onTopicChanged() {
+    if (_tabs.isEmpty) return;
+    _activeTab.topicName = _topicController.text;
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _loadCollectionMetadata() async {
+    final repo = widget.repository;
+    if (repo is! LocalItemRepository) return;
+    try {
+      final folders = await repo.listCollections('folder');
+      final topics = await repo.listCollections('topic');
+      if (!mounted) return;
+      setState(() {
+        _folders = folders;
+        _topics = topics;
+        for (final tab in _tabs) {
+          final resolved = _resolveTopicNameFromCollections(
+            tab.item,
+            tab == _tabs.first ? _newTopicId : null,
+            topics,
+          );
+          if (resolved.isNotEmpty && tab.savedTopicName.isEmpty) {
+            final preserveUnsaved = tab.topicName != tab.savedTopicName;
+            tab.savedTopicName = resolved;
+            if (!preserveUnsaved || tab.topicName.isEmpty) {
+              tab.topicName = resolved;
+              if (tab == _activeTab) {
+                _topicController.text = resolved;
+              }
+            }
+          }
+        }
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _loadAttachments() async {
+    final repository = widget.repository;
+    final item = _tabs.isEmpty ? null : _activeTab.item;
+    if (repository is! LocalItemRepository || item == null) {
+      if (mounted && _attachedPhotos.isNotEmpty) {
+        setState(() => _attachedPhotos = const []);
+      }
+      return;
+    }
+    try {
+      final list = await repository.photosForNote(item.id, allowLocked: true);
+      if (mounted && _activeTab.item?.id == item.id) {
+        setState(() => _attachedPhotos = list);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _pickAndAttachPhotos() async {
+    if (_attaching || _saving) return;
+    if (widget.repository is! LocalItemRepository) return;
+    setState(() {
+      _attaching = true;
+      _error = null;
+    });
+    try {
+      final file = await FilePicker.pickFile(
+        dialogTitle: 'Choose a photo',
+        type: FileType.image,
+      );
+      if (file == null || !mounted) return;
+      final repository = widget.repository as LocalItemRepository;
+      final item = _activeTab.item;
+      if (item != null) {
+        await repository.importPhoto(
+          file.name,
+          file.readAsByteStream(),
+          folderId: item.folderId,
+          topicIds: item.topicIds,
+          noteId: item.id,
+        );
+        _anySavedInSession = true;
+        await _loadAttachments();
+      } else {
+        final collected = BytesBuilder(copy: false);
+        await for (final chunk in file.readAsByteStream()) {
+          collected.add(chunk);
+        }
+        final bytes = collected.takeBytes();
+        if (bytes.isEmpty || !mounted) return;
+        _pendingAttachments.add((name: file.name, bytes: bytes));
+        _anySavedInSession = true;
+        setState(() {});
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() => _error = 'Could not attach photo: $error');
+      }
+    } finally {
+      if (mounted) setState(() => _attaching = false);
+    }
+  }
+
+  Future<void> _removeAttachedPhoto(LocalPhoto photo) async {
+    final repository = widget.repository;
+    if (repository is! LocalItemRepository) return;
+    try {
+      await repository.detachPhotoFromNote(photo.id);
+      _anySavedInSession = true;
+      await _loadAttachments();
+    } catch (_) {
+      if (mounted) {
+        setState(() => _error = 'Could not remove photo attachment.');
+      }
+    }
+  }
+
+  void _showAttachmentPreview({
+    String? filePath,
+    Uint8List? bytes,
+    required String title,
+  }) {
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => Dialog(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            AppBar(
+              title: Text(title, overflow: TextOverflow.ellipsis),
+              automaticallyImplyLeading: false,
+              actions: [
+                IconButton(
+                  icon: const Icon(Icons.close),
+                  onPressed: () => Navigator.pop(dialogContext),
+                ),
+              ],
+            ),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 420, maxWidth: 480),
+              child: InteractiveViewer(
+                child: filePath != null
+                    ? Image.file(
+                        File(filePath),
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, _, _) => const Padding(
+                          padding: EdgeInsets.all(24),
+                          child: Center(
+                            child: Text('Photo preview unavailable.'),
+                          ),
+                        ),
+                      )
+                    : Image.memory(
+                        bytes ?? Uint8List(0),
+                        fit: BoxFit.contain,
+                        errorBuilder: (_, _, _) => const Padding(
+                          padding: EdgeInsets.all(24),
+                          child: Center(
+                            child: Text('Photo preview unavailable.'),
+                          ),
+                        ),
+                      ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTopicHeaderBar(ThemeData theme) {
+    final activeFolderId = _activeTab.item?.folderId ?? _newFolderId;
+    final folderTopics = _topics
+        .where(
+          (t) =>
+              (t.parentFolderId ?? LocalItemRepository.inboxFolderId) ==
+              activeFolderId,
+        )
+        .toList(growable: false);
+    final isLocalRepo = widget.repository is LocalItemRepository;
+
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: Row(
+        children: [
+          if (isLocalRepo) ...[
+            ActionChip(
+              key: const Key('note-editor-folder-chip'),
+              avatar: const Icon(Icons.folder_outlined, size: 16),
+              label: Text(_currentFolderName()),
+              visualDensity: VisualDensity.compact,
+              onPressed: _activeTab.item == null
+                  ? _chooseNewFolder
+                  : _organizeActive,
+            ),
+            const SizedBox(width: 8),
+          ],
+          Expanded(
+            child: TextField(
+              key: const Key('note-editor-topic-name'),
+              controller: _topicController,
+              textInputAction: TextInputAction.next,
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+              decoration: InputDecoration(
+                isDense: true,
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 9,
+                ),
+                hintText: _activeIsTodo
+                    ? 'To-do list name (topic)…'
+                    : 'Note name (topic)…',
+                prefixIcon: const Icon(Icons.tag, size: 18),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: BorderSide(
+                    color: theme.colorScheme.outlineVariant.withValues(
+                      alpha: 0.6,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (isLocalRepo && folderTopics.isNotEmpty) ...[
+            const SizedBox(width: 4),
+            PopupMenuButton<String>(
+              key: const Key('note-editor-pick-topic'),
+              tooltip: 'Choose existing topic in folder',
+              icon: const Icon(Icons.arrow_drop_down_circle_outlined, size: 20),
+              onSelected: (name) {
+                _topicController.text = name;
+              },
+              itemBuilder: (_) => [
+                for (final topic in folderTopics)
+                  PopupMenuItem<String>(
+                    value: topic.name,
+                    child: Text(topic.name),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildInteractiveTodoEditor(ThemeData theme) {
+    final doneCount = _todoRows
+        .where((r) => r.done && r.controller.text.trim().isNotEmpty)
+        .length;
+    final totalCount = _todoRows
+        .where((r) => r.controller.text.trim().isNotEmpty)
+        .length;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          decoration: BoxDecoration(
+            border: Border(
+              bottom: BorderSide(
+                color: theme.colorScheme.outlineVariant.withValues(alpha: 0.35),
+              ),
+            ),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.checklist, size: 18, color: theme.colorScheme.primary),
+              const SizedBox(width: 8),
+              Text(
+                '$doneCount of $totalCount done',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  color: const Color(0xFF34D399),
+                ),
+              ),
+              const Spacer(),
+              TextButton.icon(
+                key: const Key('todo-add-line'),
+                onPressed: () => _addTodoRow(),
+                icon: const Icon(Icons.add, size: 16),
+                label: const Text('Add line'),
+              ),
+              const SizedBox(width: 4),
+              OutlinedButton.icon(
+                key: const Key('todo-raw-toggle'),
+                onPressed: () {
+                  _syncBodyFromTodoRows();
+                  setState(() => _rawTodoTextMode = true);
+                },
+                icon: const Icon(Icons.notes, size: 15),
+                label: const Text('Text mode'),
+              ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: ListView.builder(
+            padding: const EdgeInsets.fromLTRB(8, 8, 8, 24),
+            itemCount: _todoRows.length + 1,
+            itemBuilder: (context, index) {
+              if (index == _todoRows.length) {
+                return Material(
+                  type: MaterialType.transparency,
+                  child: ListTile(
+                    key: const Key('todo-add-line-footer'),
+                    leading: Icon(
+                      Icons.add_circle_outline,
+                      color: theme.colorScheme.primary,
+                    ),
+                    title: Text(
+                      'Add to-do item…',
+                      style: TextStyle(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                    onTap: () => _addTodoRow(),
+                  ),
+                );
+              }
+              final row = _todoRows[index];
+              return Padding(
+                key: Key('todo-row-$index'),
+                padding: const EdgeInsets.symmetric(vertical: 2),
+                child: Row(
+                  children: [
+                    Checkbox(
+                      key: Key('todo-line-check-$index'),
+                      value: row.done,
+                      onChanged: (checked) {
+                        setState(() => row.done = checked ?? false);
+                        _syncBodyFromTodoRows();
+                      },
+                    ),
+                    Expanded(
+                      child: TextField(
+                        key: Key('todo-line-text-$index'),
+                        controller: row.controller,
+                        focusNode: row.focusNode,
+                        autofocus:
+                            widget.item == null &&
+                            index == 0 &&
+                            _todoRows.length == 1 &&
+                            row.controller.text.isEmpty,
+                        textInputAction: TextInputAction.next,
+                        onSubmitted: (_) => _addTodoRow(afterIndex: index),
+                        onChanged: (val) => _onTodoRowTextChanged(index, val),
+                        style: theme.textTheme.bodyLarge?.copyWith(
+                          decoration: row.done
+                              ? TextDecoration.lineThrough
+                              : null,
+                          color: row.done
+                              ? theme.colorScheme.onSurfaceVariant.withValues(
+                                  alpha: 0.65,
+                                )
+                              : null,
+                        ),
+                        decoration: const InputDecoration(
+                          isDense: true,
+                          hintText: 'Write item (tap box to mark done)…',
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          contentPadding: EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 10,
+                          ),
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      key: Key('todo-line-remove-$index'),
+                      tooltip: 'Remove line',
+                      visualDensity: VisualDensity.compact,
+                      icon: Icon(
+                        Icons.close,
+                        size: 16,
+                        color: theme.colorScheme.onSurfaceVariant.withValues(
+                          alpha: 0.65,
+                        ),
+                      ),
+                      onPressed: () => _removeTodoRow(index),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAttachmentStrip(ThemeData theme) {
+    if (_attachedPhotos.isEmpty && _pendingAttachments.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Container(
+      key: const Key('note-editor-attachments'),
+      height: 76,
+      margin: const EdgeInsets.only(bottom: 8),
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        children: [
+          for (final photo in _attachedPhotos)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: _AttachmentThumbCard(
+                key: Key('note-attachment-${photo.id}'),
+                filePath: photo.filePath,
+                label: photo.name,
+                onTap: () => _showAttachmentPreview(
+                  filePath: photo.filePath,
+                  title: photo.name,
+                ),
+                onRemove: () => _removeAttachedPhoto(photo),
+              ),
+            ),
+          for (var i = 0; i < _pendingAttachments.length; i++)
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: _AttachmentThumbCard(
+                key: Key('note-pending-attachment-$i'),
+                bytes: _pendingAttachments[i].bytes,
+                label: _pendingAttachments[i].name,
+                onTap: () => _showAttachmentPreview(
+                  bytes: _pendingAttachments[i].bytes,
+                  title: _pendingAttachments[i].name,
+                ),
+                onRemove: () {
+                  setState(() => _pendingAttachments.removeAt(i));
+                },
+              ),
+            ),
+        ],
+      ),
+    );
   }
 
   void _syncGutterScroll() {
@@ -471,7 +1173,7 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
 
   bool get _dirty {
     _syncActiveTabState();
-    return _tabs.any((tab) => tab.isDirty);
+    return _tabs.any((tab) => tab.isDirty) || _pendingAttachments.isNotEmpty;
   }
 
   void _closeWithResult(bool saved) {
@@ -510,8 +1212,51 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
     _closeWithResult(_anySavedInSession);
   }
 
+  Future<List<String>> _resolveTopicIdsForSave(
+    LocalItemRepository repo,
+    String folderId,
+    String topicName, {
+    List<String> existingTopicIds = const [],
+    String? previousTopicName,
+  }) async {
+    final clean = topicName.trim();
+    if (clean.isEmpty) {
+      if ((previousTopicName ?? '').trim().isNotEmpty &&
+          existingTopicIds.length <= 1) {
+        return const [];
+      }
+      return existingTopicIds;
+    }
+    final topicsInFolder = await repo.listCollections(
+      'topic',
+      parentFolderId: folderId,
+    );
+    PactCollection? match;
+    for (final topic in topicsInFolder) {
+      if (topic.name.trim().toLowerCase() == clean.toLowerCase()) {
+        match = topic;
+        break;
+      }
+    }
+    match ??= await repo.createCollection(
+      'topic',
+      clean,
+      parentFolderId: folderId,
+    );
+    final updated = <String>[match.id];
+    for (final id in existingTopicIds.skip(1)) {
+      if (id != match.id && updated.length < 20) {
+        updated.add(id);
+      }
+    }
+    return updated;
+  }
+
   Future<void> _save() async {
     if (_saving || _exporting) return;
+    if (_activeIsTodo && !_rawTodoTextMode) {
+      _syncBodyFromTodoRows();
+    }
     _syncActiveTabState();
     setState(() {
       _saving = true;
@@ -520,31 +1265,88 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
     try {
       final tab = _activeTab;
       final item = tab.item;
+      final topicText = _topicController.text.trim();
+      tab.topicName = topicText;
+      var effectiveBody = _body.text;
+      if (tab.isTodoMode) {
+        effectiveBody = normalizeTodoBody(effectiveBody);
+      } else if (effectiveBody.trim().isEmpty &&
+          _pendingAttachments.isNotEmpty) {
+        effectiveBody = 'Photo note (${_pendingAttachments.first.name})';
+      }
+
       if (item == null) {
-        final created = widget.repository is LocalItemRepository
-            ? await (widget.repository as LocalItemRepository)
-                  .createTextInFolder(
-                    _body.text,
-                    _newFolderId,
-                    topicIds: widget.initialTopicId == null
-                        ? const []
-                        : [widget.initialTopicId!],
-                  )
-            : await widget.repository.createText(_body.text);
+        LocalItem created;
+        if (widget.repository is LocalItemRepository) {
+          final repo = widget.repository as LocalItemRepository;
+          final resolvedTopics = topicText.isNotEmpty
+              ? await _resolveTopicIdsForSave(repo, _newFolderId, topicText)
+              : (_newTopicId == null
+                    ? const <String>[]
+                    : <String>[_newTopicId!]);
+          created = await repo.createTextInFolder(
+            effectiveBody,
+            _newFolderId,
+            topicIds: resolvedTopics,
+          );
+          await _loadCollectionMetadata();
+        } else {
+          created = await widget.repository.createText(effectiveBody);
+        }
         tab.item = created;
-        tab.savedBody = _body.text;
+        tab.savedBody = effectiveBody;
+        tab.savedTopicName = topicText;
+        if (_body.text != effectiveBody) {
+          _body.text = effectiveBody;
+        }
         _anySavedInSession = true;
+        if (widget.repository is LocalItemRepository &&
+            _pendingAttachments.isNotEmpty) {
+          final repo = widget.repository as LocalItemRepository;
+          for (final pending in _pendingAttachments) {
+            await repo.importPhoto(
+              pending.name,
+              Stream<List<int>>.value(pending.bytes),
+              folderId: created.folderId,
+              topicIds: created.topicIds,
+              noteId: created.id,
+            );
+          }
+          _pendingAttachments.clear();
+          await _loadAttachments();
+        }
       } else if (tab.isDirty) {
-        await widget.repository.updateText(item.id, _body.text);
+        final bodyChanged = effectiveBody != tab.savedBody;
+        if (bodyChanged) {
+          await widget.repository.updateText(item.id, effectiveBody);
+        }
+        var nextTopicIds = item.topicIds;
+        final topicChanged = topicText != tab.savedTopicName.trim();
+        if (topicChanged && widget.repository is LocalItemRepository) {
+          final repo = widget.repository as LocalItemRepository;
+          nextTopicIds = await _resolveTopicIdsForSave(
+            repo,
+            item.folderId,
+            topicText,
+            existingTopicIds: item.topicIds,
+            previousTopicName: tab.savedTopicName,
+          );
+          await repo.setItemTopics(item.id, nextTopicIds);
+          await _loadCollectionMetadata();
+        }
         tab.item = LocalItem(
           id: item.id,
-          body: _body.text,
+          body: effectiveBody,
           createdAt: item.createdAt,
           isPinned: item.isPinned,
           folderId: item.folderId,
-          topicIds: item.topicIds,
+          topicIds: nextTopicIds,
         );
-        tab.savedBody = _body.text;
+        tab.savedBody = effectiveBody;
+        tab.savedTopicName = topicText;
+        if (_body.text != effectiveBody) {
+          _body.text = effectiveBody;
+        }
         _anySavedInSession = true;
       }
       if (!mounted) return;
@@ -586,7 +1388,12 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
         ],
       ),
     );
-    if (chosen != null && mounted) setState(() => _newFolderId = chosen);
+    if (chosen != null && mounted && chosen != _newFolderId) {
+      setState(() {
+        _newFolderId = chosen;
+        _newTopicId = null;
+      });
+    }
   }
 
   Future<void> _organizeActive() async {
@@ -596,7 +1403,22 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
     final changed = await showNoteOrganizer(context, repository, item);
     if (!changed || !mounted) return;
     final updated = await repository.activeTextNote(item.id);
-    if (updated != null && mounted) setState(() => _activeTab.item = updated);
+    if (updated != null && mounted) {
+      _activeTab.item = updated;
+      await _loadCollectionMetadata();
+      final refreshedName = _resolveTopicNameFromCollections(
+        updated,
+        null,
+        _topics,
+      );
+      if (mounted) {
+        setState(() {
+          _activeTab.topicName = refreshedName;
+          _activeTab.savedTopicName = refreshedName;
+          _topicController.text = refreshedName;
+        });
+      }
+    }
   }
 
   Future<void> _exportTxt() async {
@@ -606,11 +1428,12 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
       _error = null;
     });
     try {
-      final name =
-          _activeTab.fileName ??
-          (_body.text.split('\n').first.trim().isEmpty
-              ? 'PACT-note.txt'
-              : _body.text.split('\n').first.trim());
+      final topicName = _topicController.text.trim();
+      final name = topicName.isNotEmpty
+          ? topicName
+          : (_activeTab.fileName?.trim().isNotEmpty == true
+                ? _activeTab.fileName!.trim()
+                : (_activeIsTodo ? 'PACT-todo.txt' : 'PACT-note.txt'));
       final exported = await widget.txtFiles.saveAs(name, _body.text);
       if (!mounted) return;
       if (exported) {
@@ -637,27 +1460,51 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
 
   void _switchToTab(int index) {
     if (index < 0 || index >= _tabs.length || index == _activeTabIndex) return;
+    if (_activeIsTodo && !_rawTodoTextMode) {
+      _syncBodyFromTodoRows();
+    }
     _syncActiveTabState();
     setState(() {
       _activeTabIndex = index;
       _error = null;
+      _attachedPhotos = const [];
+      _topicController.text = _activeTab.topicName;
       _body.value = TextEditingValue(
         text: _activeTab.draftBody,
         selection: _activeTab.selection,
       );
+      if (_activeTab.isTodoMode) {
+        _rawTodoTextMode = false;
+        _rebuildTodoRowsFromBody(_activeTab.draftBody);
+      }
     });
+    unawaited(_loadAttachments());
   }
 
   void _openBlankTab() {
+    if (_activeIsTodo && !_rawTodoTextMode) {
+      _syncBodyFromTodoRows();
+    }
     _syncActiveTabState();
     setState(() {
       _tabs.add(
-        _EditorTab(id: 'tab-${_nextTabSeq++}', savedBody: '', draftBody: ''),
+        _EditorTab(
+          id: 'tab-${_nextTabSeq++}',
+          isTodoMode: widget.isTodoMode,
+          savedBody: '',
+          draftBody: '',
+        ),
       );
       _activeTabIndex = _tabs.length - 1;
       _error = null;
       _isPreviewMode = false;
+      _attachedPhotos = const [];
+      _topicController.clear();
       _body.value = const TextEditingValue();
+      if (widget.isTodoMode) {
+        _rawTodoTextMode = false;
+        _rebuildTodoRowsFromBody('');
+      }
     });
   }
 
@@ -667,20 +1514,35 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
       _switchToTab(existingIndex);
       return;
     }
+    if (_activeIsTodo && !_rawTodoTextMode) {
+      _syncBodyFromTodoRows();
+    }
     _syncActiveTabState();
+    final topicName = _resolveTopicNameFromCollections(item, null, _topics);
+    final isTodo = widget.isTodoMode || isTodoNoteBody(item.body);
     setState(() {
       _tabs.add(
         _EditorTab(
           id: 'tab-${_nextTabSeq++}',
           item: item,
+          topicName: topicName,
+          savedTopicName: topicName,
+          isTodoMode: isTodo,
           savedBody: item.body,
           draftBody: item.body,
         ),
       );
       _activeTabIndex = _tabs.length - 1;
       _error = null;
+      _attachedPhotos = const [];
+      _topicController.text = topicName;
       _body.value = TextEditingValue(text: item.body);
+      if (isTodo) {
+        _rawTodoTextMode = false;
+        _rebuildTodoRowsFromBody(item.body);
+      }
     });
+    unawaited(_loadAttachments());
   }
 
   Future<void> _showOpenTabPicker() async {
@@ -703,8 +1565,12 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
             ListTile(
               key: const Key('tab-picker-new-blank'),
               leading: const Icon(Icons.note_add_outlined),
-              title: const Text('New blank note tab'),
-              subtitle: const Text('Start another draft alongside this note'),
+              title: Text(
+                widget.isTodoMode
+                    ? 'New blank to-do tab'
+                    : 'New blank note tab',
+              ),
+              subtitle: const Text('Start another draft alongside this item'),
               onTap: () => Navigator.pop(sheetContext, '__new__'),
             ),
             if (notes.isNotEmpty) ...[
@@ -715,11 +1581,13 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
                   vertical: 6,
                 ),
                 child: Text(
-                  'Open saved note in tab',
+                  'Open saved item in tab',
                   style: Theme.of(sheetContext).textTheme.labelMedium,
                 ),
               ),
-              for (final note in notes)
+              for (final note in notes.where(
+                (n) => widget.isTodoMode == isTodoNoteBody(n.body),
+              ))
                 ListTile(
                   key: Key('tab-picker-note-${note.id}'),
                   leading: Icon(
@@ -728,9 +1596,17 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
                         : Icons.description_outlined,
                   ),
                   title: Text(
-                    note.body.trim().isEmpty
-                        ? '(Empty note)'
-                        : note.body.trim().split('\n').first,
+                    () {
+                      final resolved = _resolveTopicNameFromCollections(
+                        note,
+                        null,
+                        _topics,
+                      );
+                      if (resolved.isNotEmpty) return resolved;
+                      return isTodoNoteBody(note.body)
+                          ? 'Untitled to-do'
+                          : 'Untitled note';
+                    }(),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
@@ -760,6 +1636,9 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
     if (_tabs.length <= 1) {
       await _requestClose();
       return;
+    }
+    if (_activeIsTodo && !_rawTodoTextMode) {
+      _syncBodyFromTodoRows();
     }
     _syncActiveTabState();
     final target = _tabs[index];
@@ -792,10 +1671,15 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
         _activeTabIndex -= 1;
       }
       _error = null;
+      _topicController.text = _activeTab.topicName;
       _body.value = TextEditingValue(
         text: _activeTab.draftBody,
         selection: _activeTab.selection,
       );
+      if (_activeTab.isTodoMode) {
+        _rawTodoTextMode = false;
+        _rebuildTodoRowsFromBody(_activeTab.draftBody);
+      }
     });
   }
 
@@ -934,6 +1818,9 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
 
   @override
   void dispose() {
+    _topicController.removeListener(_onTopicChanged);
+    _topicController.dispose();
+    _disposeTodoRows();
     _body.removeListener(_onBodyOrSelectionChanged);
     _editorScrollController.removeListener(_syncGutterScroll);
     _editorScrollController.dispose();
@@ -1113,20 +2000,32 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
       child: Scaffold(
         appBar: AppBar(
           leading: IconButton(
-            tooltip: 'Back to notes',
+            tooltip: _activeIsTodo ? 'Back to to-do' : 'Back to notes',
             icon: const Icon(Icons.arrow_back),
             onPressed: _requestClose,
           ),
           title: Text(
-            _activeTab.fileName ??
-                (_activeTab.item?.isConflictCopy == true
-                    ? 'Review recovered edit'
-                    : _activeTab.item == null
-                    ? 'New note'
-                    : 'Edit note'),
+            (_activeTab.fileName != null &&
+                    (_activeTab.topicName.trim().isEmpty ||
+                        _activeTab.topicName.trim() ==
+                            _stripTxtExtension(_activeTab.fileName!)))
+                ? _activeTab.fileName!
+                : (_activeTab.topicName.trim().isNotEmpty
+                      ? _activeTab.topicName.trim()
+                      : (_activeTab.item?.isConflictCopy == true
+                            ? 'Review recovered edit'
+                            : _activeTab.item == null
+                            ? (_activeIsTodo ? 'New to-do' : 'New note')
+                            : (_activeIsTodo ? 'Edit to-do' : 'Edit note'))),
           ),
           actions: [
-            if (widget.repository is LocalItemRepository)
+            if (widget.repository is LocalItemRepository) ...[
+              IconButton(
+                key: const Key('note-editor-attach-photo'),
+                tooltip: _attaching ? 'Attaching photo…' : 'Attach photo',
+                onPressed: _attaching || _saving ? null : _pickAndAttachPhotos,
+                icon: const Icon(Icons.add_photo_alternate_outlined),
+              ),
               IconButton(
                 key: const Key('note-editor-organize'),
                 tooltip: _activeTab.item == null
@@ -1137,6 +2036,7 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
                     : _organizeActive,
                 icon: const Icon(Icons.folder_outlined),
               ),
+            ],
             IconButton(
               key: const Key('note-editor-search-toggle'),
               tooltip: 'Find & Replace',
@@ -1327,9 +2227,25 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
                                   onPressed: _showOpenTabPicker,
                                   icon: const Icon(Icons.note_add_outlined),
                                 ),
+                                if (_activeIsTodo && _rawTodoTextMode) ...[
+                                  const SizedBox(width: 8),
+                                  OutlinedButton.icon(
+                                    key: const Key('todo-checklist-toggle'),
+                                    onPressed: () {
+                                      setState(() {
+                                        _rawTodoTextMode = false;
+                                        _rebuildTodoRowsFromBody(_body.text);
+                                      });
+                                    },
+                                    icon: const Icon(Icons.checklist, size: 16),
+                                    label: const Text('Checklist view'),
+                                  ),
+                                ],
                               ],
                             ),
                           ),
+                          _buildTopicHeaderBar(theme),
+                          _buildAttachmentStrip(theme),
                           Expanded(
                             child: Container(
                               decoration: BoxDecoration(
@@ -1343,154 +2259,181 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
                                 ),
                               ),
                               clipBehavior: Clip.antiAlias,
-                              child: IndexedStack(
-                                index: _isPreviewMode ? 1 : 0,
-                                children: [
-                                  LayoutBuilder(
-                                    builder: (context, constraints) {
-                                      final isMono = widget
-                                          .appearance
-                                          .settings
-                                          .isMonospace;
-                                      final isWrap =
-                                          widget.appearance.settings.wordWrap;
-                                      final showGutter = widget
-                                          .appearance
-                                          .settings
-                                          .showLineNumbers;
+                              child:
+                                  (_activeIsTodo &&
+                                      !_rawTodoTextMode &&
+                                      !_isPreviewMode)
+                                  ? _buildInteractiveTodoEditor(theme)
+                                  : IndexedStack(
+                                      index: _isPreviewMode ? 1 : 0,
+                                      children: [
+                                        LayoutBuilder(
+                                          builder: (context, constraints) {
+                                            final isMono = widget
+                                                .appearance
+                                                .settings
+                                                .isMonospace;
+                                            final isWrap = widget
+                                                .appearance
+                                                .settings
+                                                .wordWrap;
+                                            final showGutter = widget
+                                                .appearance
+                                                .settings
+                                                .showLineNumbers;
 
-                                      final baseStyle =
-                                          theme.textTheme.bodyLarge ??
-                                          const TextStyle(fontSize: 15);
-                                      final editorStyle = baseStyle.copyWith(
-                                        fontFamily: isMono ? 'monospace' : null,
-                                        fontSize: 15,
-                                        height: 1.48,
-                                      );
-                                      final editorStrut =
-                                          StrutStyle.fromTextStyle(
-                                            editorStyle,
-                                            forceStrutHeight: true,
-                                          );
+                                            final baseStyle =
+                                                theme.textTheme.bodyLarge ??
+                                                const TextStyle(fontSize: 15);
+                                            final editorStyle = baseStyle
+                                                .copyWith(
+                                                  fontFamily: isMono
+                                                      ? 'monospace'
+                                                      : null,
+                                                  fontSize: 15,
+                                                  height: 1.48,
+                                                );
+                                            final editorStrut =
+                                                StrutStyle.fromTextStyle(
+                                                  editorStyle,
+                                                  forceStrutHeight: true,
+                                                );
 
-                                      final lines = _body.text.split('\n');
-                                      final gutterWidth = !showGutter
-                                          ? 0.0
-                                          : lines.length >= 1000
-                                          ? 50.0
-                                          : 40.0;
-                                      final viewportWidth =
-                                          (constraints.maxWidth - gutterWidth)
-                                              .clamp(120.0, double.infinity);
+                                            final lines = _body.text.split(
+                                              '\n',
+                                            );
+                                            final gutterWidth = !showGutter
+                                                ? 0.0
+                                                : lines.length >= 1000
+                                                ? 50.0
+                                                : 40.0;
+                                            final viewportWidth =
+                                                (constraints.maxWidth -
+                                                        gutterWidth)
+                                                    .clamp(
+                                                      120.0,
+                                                      double.infinity,
+                                                    );
 
-                                      var maxLen = 0;
-                                      for (final line in lines) {
-                                        if (line.length > maxLen) {
-                                          maxLen = line.length;
-                                        }
-                                      }
-                                      final estimatedWidth =
-                                          (maxLen + 15) * 10.0;
-                                      final contentWidth =
-                                          estimatedWidth > viewportWidth
-                                          ? estimatedWidth
-                                          : viewportWidth;
-                                      final wrapMaxWidth =
-                                          (viewportWidth - 24.0).clamp(
-                                            60.0,
-                                            double.infinity,
-                                          );
+                                            var maxLen = 0;
+                                            for (final line in lines) {
+                                              if (line.length > maxLen) {
+                                                maxLen = line.length;
+                                              }
+                                            }
+                                            final estimatedWidth =
+                                                (maxLen + 15) * 10.0;
+                                            final contentWidth =
+                                                estimatedWidth > viewportWidth
+                                                ? estimatedWidth
+                                                : viewportWidth;
+                                            final wrapMaxWidth =
+                                                (viewportWidth - 24.0).clamp(
+                                                  60.0,
+                                                  double.infinity,
+                                                );
 
-                                      return Row(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.stretch,
-                                        children: [
-                                          if (showGutter)
-                                            _buildGutter(
-                                              theme: theme,
-                                              lines: lines,
-                                              gutterWidth: gutterWidth,
-                                              editorStyle: editorStyle,
-                                              editorStrut: editorStrut,
-                                              isWrap: isWrap,
-                                              wrapMaxWidth: wrapMaxWidth,
-                                            ),
-                                          Expanded(
-                                            child: SingleChildScrollView(
-                                              scrollDirection: Axis.horizontal,
-                                              physics: isWrap
-                                                  ? const NeverScrollableScrollPhysics()
-                                                  : const ClampingScrollPhysics(),
-                                              child: SizedBox(
-                                                width: isWrap
-                                                    ? viewportWidth
-                                                    : contentWidth,
-                                                child: TextField(
-                                                  key: const Key(
-                                                    'note-editor-body',
+                                            return Row(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.stretch,
+                                              children: [
+                                                if (showGutter)
+                                                  _buildGutter(
+                                                    theme: theme,
+                                                    lines: lines,
+                                                    gutterWidth: gutterWidth,
+                                                    editorStyle: editorStyle,
+                                                    editorStrut: editorStrut,
+                                                    isWrap: isWrap,
+                                                    wrapMaxWidth: wrapMaxWidth,
                                                   ),
-                                                  controller: _body,
-                                                  focusNode: _editorFocusNode,
-                                                  scrollController:
-                                                      _editorScrollController,
-                                                  undoController:
-                                                      _undoController,
-                                                  autofocus:
-                                                      widget.item == null,
-                                                  expands: true,
-                                                  minLines: null,
-                                                  maxLines: null,
-                                                  maxLength: LocalItemRepository
-                                                      .maxBodyLength,
-                                                  textAlignVertical:
-                                                      TextAlignVertical.top,
-                                                  textAlign: widget
-                                                      .appearance
-                                                      .settings
-                                                      .alignment
-                                                      .textAlign,
-                                                  style: editorStyle,
-                                                  strutStyle: editorStrut,
-                                                  onChanged: (_) =>
-                                                      setState(() {}),
-                                                  decoration:
-                                                      const InputDecoration(
-                                                        filled: false,
-                                                        contentPadding:
-                                                            EdgeInsets.symmetric(
-                                                              horizontal: 12,
-                                                              vertical: 12,
+                                                Expanded(
+                                                  child: SingleChildScrollView(
+                                                    scrollDirection:
+                                                        Axis.horizontal,
+                                                    physics: isWrap
+                                                        ? const NeverScrollableScrollPhysics()
+                                                        : const ClampingScrollPhysics(),
+                                                    child: SizedBox(
+                                                      width: isWrap
+                                                          ? viewportWidth
+                                                          : contentWidth,
+                                                      child: TextField(
+                                                        key: const Key(
+                                                          'note-editor-body',
+                                                        ),
+                                                        controller: _body,
+                                                        focusNode:
+                                                            _editorFocusNode,
+                                                        scrollController:
+                                                            _editorScrollController,
+                                                        undoController:
+                                                            _undoController,
+                                                        autofocus:
+                                                            widget.item == null,
+                                                        expands: true,
+                                                        minLines: null,
+                                                        maxLines: null,
+                                                        maxLength:
+                                                            LocalItemRepository
+                                                                .maxBodyLength,
+                                                        textAlignVertical:
+                                                            TextAlignVertical
+                                                                .top,
+                                                        textAlign: widget
+                                                            .appearance
+                                                            .settings
+                                                            .alignment
+                                                            .textAlign,
+                                                        style: editorStyle,
+                                                        strutStyle: editorStrut,
+                                                        onChanged: (_) =>
+                                                            setState(() {}),
+                                                        decoration:
+                                                            const InputDecoration(
+                                                              filled: false,
+                                                              contentPadding:
+                                                                  EdgeInsets.symmetric(
+                                                                    horizontal:
+                                                                        12,
+                                                                    vertical:
+                                                                        12,
+                                                                  ),
+                                                              hintText: 'Write your note…',
+                                                              border:
+                                                                  InputBorder
+                                                                      .none,
+                                                              enabledBorder:
+                                                                  InputBorder
+                                                                      .none,
+                                                              focusedBorder:
+                                                                  InputBorder
+                                                                      .none,
+                                                              counterText: '',
                                                             ),
-                                                        hintText:
-                                                            'Write your note…',
-                                                        border:
-                                                            InputBorder.none,
-                                                        enabledBorder:
-                                                            InputBorder.none,
-                                                        focusedBorder:
-                                                            InputBorder.none,
-                                                        counterText: '',
                                                       ),
+                                                    ),
+                                                  ),
                                                 ),
-                                              ),
-                                            ),
+                                              ],
+                                            );
+                                          },
+                                        ),
+                                        NoteMarkdownPreview(
+                                          key: const Key(
+                                            'note-markdown-preview',
                                           ),
-                                        ],
-                                      );
-                                    },
-                                  ),
-                                  NoteMarkdownPreview(
-                                    key: const Key('note-markdown-preview'),
-                                    markdown: _body.text,
-                                    textAlign: widget
-                                        .appearance
-                                        .settings
-                                        .alignment
-                                        .textAlign,
-                                    onToggleTaskLine: _toggleMarkdownTaskLine,
-                                  ),
-                                ],
-                              ),
+                                          markdown: _body.text,
+                                          textAlign: widget
+                                              .appearance
+                                              .settings
+                                              .alignment
+                                              .textAlign,
+                                          onToggleTaskLine:
+                                              _toggleMarkdownTaskLine,
+                                        ),
+                                      ],
+                                    ),
                             ),
                           ),
                         ],
@@ -2245,6 +3188,93 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
           fontFamily: 'monospace',
           fontSize: 10,
           color: theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
+        ),
+      ),
+    );
+  }
+}
+
+class _AttachmentThumbCard extends StatelessWidget {
+  const _AttachmentThumbCard({
+    super.key,
+    this.filePath,
+    this.bytes,
+    required this.label,
+    required this.onTap,
+    required this.onRemove,
+  });
+
+  final String? filePath;
+  final Uint8List? bytes;
+  final String label;
+  final VoidCallback onTap;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Container(
+      width: 152,
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+          color: theme.colorScheme.outlineVariant.withValues(alpha: 0.5),
+        ),
+      ),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: const BorderRadius.horizontal(
+                left: Radius.circular(9),
+              ),
+              child: filePath != null
+                  ? Image.file(
+                      File(filePath!),
+                      width: 60,
+                      height: 76,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => Container(
+                        width: 60,
+                        height: 76,
+                        color: theme.colorScheme.surfaceContainerHighest,
+                        child: const Icon(Icons.image_outlined),
+                      ),
+                    )
+                  : Image.memory(
+                      bytes ?? Uint8List(0),
+                      width: 60,
+                      height: 76,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => Container(
+                        width: 60,
+                        height: 76,
+                        color: theme.colorScheme.surfaceContainerHighest,
+                        child: const Icon(Icons.image_outlined),
+                      ),
+                    ),
+            ),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.only(left: 8),
+                child: Text(
+                  label,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelSmall,
+                ),
+              ),
+            ),
+            IconButton(
+              tooltip: 'Remove attachment',
+              visualDensity: VisualDensity.compact,
+              onPressed: onRemove,
+              icon: const Icon(Icons.close, size: 16),
+            ),
+          ],
         ),
       ),
     );

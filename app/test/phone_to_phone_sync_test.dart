@@ -430,8 +430,10 @@ void main() {
           );
 
           // Enter Join screen and check honest validation on malformed pairing code
-          await tester.ensureVisible(
+          await tester.dragUntilVisible(
             find.byKey(const Key('devices-join-nearby-btn')),
+            find.byType(ListView).first,
+            const Offset(0, -250),
           );
           await tester.pump();
           await tester.tap(find.byKey(const Key('devices-join-nearby-btn')));

@@ -84,6 +84,7 @@ class NoiseLanNode {
   static const _pingProtocol = '/pact/ping/1.0.0';
   static const _personViewProtocol = '/pact/person-view/1.0.0';
   static const _personViewVerifyProtocol = '/pact/person-view-verify/1.0.0';
+  static const _clipboardProtocol = '/pact/clipboard/1.0.0';
   static const _maxFrame = 2200000;
   static const _seedKey = 'pact-noise-seed-v1';
 
@@ -123,6 +124,8 @@ class NoiseLanNode {
     sent: 0,
   );
   int lastVerifiedPhotoCount = 0;
+  Future<String> Function()? clipboardReader;
+  Future<void> Function(String text)? clipboardWriter;
 
   Host? _host;
   int _boundPort = port;
@@ -185,6 +188,7 @@ class NoiseLanNode {
       host.setStreamHandler(_pingProtocol, _handlePing);
       host.setStreamHandler(_personViewProtocol, _handlePersonView);
       host.setStreamHandler(_personViewVerifyProtocol, _handlePersonViewVerify);
+      host.setStreamHandler(_clipboardProtocol, _handleClipboard);
       await host.start();
       _host = host;
       _boundPort = listenPort > 0 ? listenPort : port;
@@ -1192,6 +1196,102 @@ class NoiseLanNode {
       await repository.recordVerifiedPeerSnapshot(expectedId, local.digest);
       lastVerifiedPhotoCount = localPhotos.count;
       return local.activeCount;
+    } finally {
+      await stream.close();
+    }
+  }
+
+  Future<String> pullClipboard(
+    String address,
+    String expectedId, {
+    int remotePort = port,
+  }) async {
+    if (await repository.personalSyncActorId(expectedId) == null) {
+      throw StateError('Confirm pairing on this device first.');
+    }
+    final peer = PeerId.decode(expectedId);
+    final host = _requireHost();
+    await host
+        .connect(AddrInfo(peer, [MultiAddr('/ip4/$address/tcp/$remotePort')]))
+        .timeout(const Duration(seconds: 6));
+    final stream = await host
+        .newStream(peer, [_clipboardProtocol], Context())
+        .timeout(const Duration(seconds: 6));
+    try {
+      await _write(stream, {'action': 'pull'});
+      final reply = await _read(stream).timeout(const Duration(seconds: 6));
+      if (reply['ok'] != true) {
+        throw StateError(
+          reply['error'] as String? ??
+              'Clipboard sharing is turned off on that device.',
+        );
+      }
+      return reply['text'] as String? ?? '';
+    } finally {
+      await stream.close();
+    }
+  }
+
+  Future<void> pushClipboard(
+    String address,
+    String expectedId,
+    String text, {
+    int remotePort = port,
+  }) async {
+    if (await repository.personalSyncActorId(expectedId) == null) {
+      throw StateError('Confirm pairing on this device first.');
+    }
+    final peer = PeerId.decode(expectedId);
+    final host = _requireHost();
+    await host
+        .connect(AddrInfo(peer, [MultiAddr('/ip4/$address/tcp/$remotePort')]))
+        .timeout(const Duration(seconds: 6));
+    final stream = await host
+        .newStream(peer, [_clipboardProtocol], Context())
+        .timeout(const Duration(seconds: 6));
+    try {
+      await _write(stream, {'action': 'push', 'text': text});
+      final reply = await _read(stream).timeout(const Duration(seconds: 6));
+      if (reply['ok'] != true) {
+        throw StateError(
+          reply['error'] as String? ??
+              'Clipboard sharing is turned off on that device.',
+        );
+      }
+    } finally {
+      await stream.close();
+    }
+  }
+
+  Future<void> _handleClipboard(P2PStream stream, PeerId remote) async {
+    try {
+      final id = remote.toBase58();
+      if (await repository.personalSyncActorId(id) == null) {
+        await _write(stream, {'ok': false, 'error': 'Untrusted peer.'});
+        return;
+      }
+      if (!await repository.isPeerClipboardAllowed(id)) {
+        await _write(stream, {
+          'ok': false,
+          'allowed': false,
+          'error': 'Clipboard sharing is turned off on this device.',
+        });
+        return;
+      }
+      final request = await _read(stream);
+      final action = request['action'];
+      if (action == 'pull') {
+        final text = clipboardReader != null ? await clipboardReader!() : '';
+        await _write(stream, {'ok': true, 'allowed': true, 'text': text});
+      } else if (action == 'push') {
+        final text = request['text'] as String? ?? '';
+        if (clipboardWriter != null) {
+          await clipboardWriter!(text);
+        }
+        await _write(stream, {'ok': true, 'allowed': true});
+      } else {
+        await _write(stream, {'ok': false, 'error': 'Unknown action.'});
+      }
     } finally {
       await stream.close();
     }

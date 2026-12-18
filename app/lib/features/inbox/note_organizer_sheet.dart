@@ -78,8 +78,11 @@ Future<bool> showNoteOrganizer(
   LocalItem item,
 ) async {
   var folders = await repository.listCollections('folder');
-  var topics = await repository.listCollections('topic');
   var folderId = item.folderId;
+  var topics = await repository.listCollections(
+    'topic',
+    parentFolderId: folderId,
+  );
   final selectedTopics = (await repository.topicIdsForItem(item.id)).toSet();
   if (!context.mounted) return false;
   return await showModalBottomSheet<bool>(
@@ -105,7 +108,9 @@ Future<bool> showNoteOrganizer(
                         style: Theme.of(sheetContext).textTheme.titleLarge,
                       ),
                       const SizedBox(height: 8),
-                      const Text('Choose one folder and any topics.'),
+                      const Text(
+                        'Choose one folder and topics inside that folder.',
+                      ),
                       const SizedBox(height: 16),
                       Row(
                         children: [
@@ -124,6 +129,11 @@ Future<bool> showNoteOrganizer(
                                 folders = await repository.listCollections(
                                   'folder',
                                 );
+                                topics = await repository.listCollections(
+                                  'topic',
+                                  parentFolderId: created.id,
+                                );
+                                selectedTopics.clear();
                                 update(() => folderId = created.id);
                               } catch (error) {
                                 if (sheetContext.mounted) {
@@ -147,17 +157,37 @@ Future<bool> showNoteOrganizer(
                           for (final folder in folders)
                             ChoiceChip(
                               key: Key('organizer-folder-${folder.id}'),
+                              avatar: folder.isLocked
+                                  ? const Icon(Icons.lock_outline, size: 15)
+                                  : null,
                               label: Text(folder.name),
                               selected: folderId == folder.id,
-                              onSelected: (_) =>
-                                  update(() => folderId = folder.id),
+                              onSelected: (_) async {
+                                final folderTopics = await repository
+                                    .listCollections(
+                                      'topic',
+                                      parentFolderId: folder.id,
+                                    );
+                                final validIds = folderTopics
+                                    .map((t) => t.id)
+                                    .toSet();
+                                selectedTopics.removeWhere(
+                                  (id) => !validIds.contains(id),
+                                );
+                                topics = folderTopics;
+                                update(() => folderId = folder.id);
+                              },
                             ),
                         ],
                       ),
                       const SizedBox(height: 16),
                       Row(
                         children: [
-                          const Expanded(child: Text('Topics')),
+                          Expanded(
+                            child: Text(
+                              'Topics in ${folders.where((f) => f.id == folderId).map((f) => f.name).firstOrNull ?? 'Folder'}',
+                            ),
+                          ),
                           TextButton.icon(
                             key: const Key('organizer-new-topic'),
                             onPressed: () async {
@@ -168,9 +198,14 @@ Future<bool> showNoteOrganizer(
                               if (name == null) return;
                               try {
                                 final created = await repository
-                                    .createCollection('topic', name);
+                                    .createCollection(
+                                      'topic',
+                                      name,
+                                      parentFolderId: folderId,
+                                    );
                                 topics = await repository.listCollections(
                                   'topic',
+                                  parentFolderId: folderId,
                                 );
                                 update(() => selectedTopics.add(created.id));
                               } catch (error) {
@@ -190,7 +225,7 @@ Future<bool> showNoteOrganizer(
                       ),
                       if (topics.isEmpty)
                         const Text(
-                          'No topics yet. Add one to group notes across folders.',
+                          'No topics inside this folder yet. Add one like a sub-section or note title.',
                         )
                       else
                         Wrap(

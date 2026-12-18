@@ -44,11 +44,11 @@ void main() {
     final first = AppearanceController(store);
     await first.load();
     expect(first.settings.theme, PactTheme.dark);
-    await first.setTheme(PactTheme.neon);
+    await first.setTheme(PactTheme.cyberpunk);
     await first.setAlignment(PactTextAlignment.center);
     final second = AppearanceController(store);
     await second.load();
-    expect(second.settings.theme, PactTheme.neon);
+    expect(second.settings.theme, PactTheme.cyberpunk);
     expect(second.settings.alignment, PactTextAlignment.center);
     expect(second.settings.alignment.textAlign.name, 'center');
     first.dispose();

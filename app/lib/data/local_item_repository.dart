@@ -6,6 +6,8 @@ import 'package:crypto/crypto.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import '../features/inbox/folder_lock_service.dart';
+
 class LocalItem {
   const LocalItem({
     required this.id,
@@ -41,16 +43,25 @@ class PactCollection {
     required this.id,
     required this.name,
     required this.kind,
+    this.parentFolderId,
+    this.isLocked = false,
+    this.hasPasscode = false,
   });
 
   final String id;
   final String name;
   final String kind;
+  final String? parentFolderId;
+  final bool isLocked;
+  final bool hasPasscode;
 
   factory PactCollection.fromRow(Map<String, Object?> row) => PactCollection(
     id: row['id'] as String,
     name: row['name'] as String,
     kind: row['kind'] as String,
+    parentFolderId: row['parent_folder_id'] as String?,
+    isLocked: row['is_locked'] == 1,
+    hasPasscode: ((row['lock_hash'] as String?) ?? '').isNotEmpty,
   );
 }
 
@@ -65,6 +76,7 @@ class LocalPhoto {
     required this.folderId,
     required this.topicIds,
     required this.filePath,
+    this.noteId,
     this.deletedAt,
   });
 
@@ -78,6 +90,7 @@ class LocalPhoto {
   final String folderId;
   final List<String> topicIds;
   final String filePath;
+  final String? noteId;
 }
 
 class PhotoImportResult {
@@ -161,12 +174,14 @@ class TrustedPeerEntry {
     required this.actorId,
     required this.addedAt,
     required this.relationship,
+    this.allowClipboard = false,
   });
 
   final String peerId;
   final String actorId;
   final DateTime addedAt;
   final PeerRelationship relationship;
+  final bool allowClipboard;
 }
 
 /// A device-local authorization record. No note body or delivery state is
@@ -321,11 +336,12 @@ class LocalItemRepository implements ItemStore {
   LocalItemRepository._(this._database);
 
   static const maxBodyLength = 20000;
-  static const schemaVersion = 12;
+  static const schemaVersion = 14;
   static const maxPhotoBytes = 25 * 1024 * 1024;
   static const maxLocalPhotoBytes = 250 * 1024 * 1024;
   static const maxPhotoRecords = 1000;
   static const inboxFolderId = 'inbox';
+  static const smartTagsFolderId = 'nfc-tags';
   static const binRetention = Duration(days: 30);
   static const maxViewGrantLifetime = Duration(days: 30);
   static const _databaseName = 'pact.sqlite';
@@ -428,6 +444,10 @@ class LocalItemRepository implements ItemStore {
             await _createCollectionSchema(database, isUpgrade: true);
           }
           if (oldVersion < 12) await _createPhotoSchema(database);
+          if (oldVersion < 13) await _upgradeToHierarchyAndLock(database);
+          if (oldVersion < 14) {
+            await _upgradeToAttachmentsAndClipboard(database);
+          }
         },
       ),
     );
@@ -435,6 +455,61 @@ class LocalItemRepository implements ItemStore {
     await repository.purgeExpiredBin();
     await repository.purgeExpiredPhotos();
     return repository;
+  }
+
+  static Future<void> _upgradeToHierarchyAndLock(
+    DatabaseExecutor executor,
+  ) async {
+    final collectionCols = await executor.rawQuery(
+      'PRAGMA table_info(collections)',
+    );
+    final colNames = collectionCols.map((c) => c['name'] as String).toSet();
+    if (!colNames.contains('parent_folder_id')) {
+      await executor.execute(
+        'ALTER TABLE collections ADD COLUMN parent_folder_id TEXT',
+      );
+    }
+    if (!colNames.contains('is_locked')) {
+      await executor.execute(
+        'ALTER TABLE collections ADD COLUMN is_locked INTEGER NOT NULL DEFAULT 0 CHECK(is_locked IN (0, 1))',
+      );
+    }
+    if (!colNames.contains('lock_hash')) {
+      await executor.execute(
+        'ALTER TABLE collections ADD COLUMN lock_hash TEXT',
+      );
+    }
+    await executor.execute(
+      "UPDATE collections SET parent_folder_id = 'inbox' "
+      "WHERE kind = 'topic' AND parent_folder_id IS NULL",
+    );
+    final binCols = await executor.rawQuery('PRAGMA table_info(recycle_bin)');
+    if (!binCols.any((c) => c['name'] == 'folder_id')) {
+      await executor.execute(
+        "ALTER TABLE recycle_bin ADD COLUMN folder_id TEXT NOT NULL DEFAULT 'inbox'",
+      );
+    }
+  }
+
+  static Future<void> _upgradeToAttachmentsAndClipboard(
+    DatabaseExecutor executor,
+  ) async {
+    final photoCols = await executor.rawQuery('PRAGMA table_info(photos)');
+    if (photoCols.isNotEmpty && !photoCols.any((c) => c['name'] == 'note_id')) {
+      await executor.execute('ALTER TABLE photos ADD COLUMN note_id TEXT');
+      await executor.execute(
+        'CREATE INDEX IF NOT EXISTS photos_note_id ON photos(note_id, deleted_at)',
+      );
+    }
+    final peerCols = await executor.rawQuery(
+      'PRAGMA table_info(trusted_peers)',
+    );
+    if (peerCols.isNotEmpty &&
+        !peerCols.any((c) => c['name'] == 'allow_clipboard')) {
+      await executor.execute(
+        'ALTER TABLE trusted_peers ADD COLUMN allow_clipboard INTEGER NOT NULL DEFAULT 0 CHECK(allow_clipboard IN (0, 1))',
+      );
+    }
   }
 
   static Future<void> _createCollectionSchema(
@@ -447,6 +522,9 @@ class LocalItemRepository implements ItemStore {
         kind TEXT NOT NULL CHECK(kind IN ('folder', 'topic')),
         name TEXT NOT NULL,
         name_key TEXT NOT NULL,
+        parent_folder_id TEXT,
+        is_locked INTEGER NOT NULL DEFAULT 0 CHECK(is_locked IN (0, 1)),
+        lock_hash TEXT,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL,
         deleted_at INTEGER,
@@ -501,12 +579,17 @@ class LocalItemRepository implements ItemStore {
         created_at INTEGER NOT NULL,
         deleted_at INTEGER,
         folder_id TEXT NOT NULL DEFAULT 'inbox',
+        note_id TEXT,
         bin_local INTEGER NOT NULL DEFAULT 0 CHECK(bin_local IN (0, 1))
       )
     ''');
     await executor.execute('''
       CREATE INDEX IF NOT EXISTS photos_active_folder
       ON photos(deleted_at, folder_id, created_at)
+    ''');
+    await executor.execute('''
+      CREATE INDEX IF NOT EXISTS photos_note_id
+      ON photos(note_id, deleted_at)
     ''');
     await executor.execute('''
       CREATE TABLE IF NOT EXISTS photo_topics (
@@ -525,7 +608,8 @@ class LocalItemRepository implements ItemStore {
     await executor.execute('''
       CREATE TABLE recycle_bin (
         id TEXT PRIMARY KEY, body TEXT NOT NULL, created_at INTEGER NOT NULL,
-        deleted_at INTEGER NOT NULL, is_pinned INTEGER NOT NULL
+        deleted_at INTEGER NOT NULL, is_pinned INTEGER NOT NULL,
+        folder_id TEXT NOT NULL DEFAULT 'inbox'
       )
     ''');
     await executor.execute(
@@ -942,7 +1026,8 @@ class LocalItemRepository implements ItemStore {
         actor_id TEXT NOT NULL UNIQUE,
         added_at INTEGER NOT NULL,
         relationship TEXT NOT NULL DEFAULT 'own_device'
-          CHECK(relationship IN ('own_device', 'person'))
+          CHECK(relationship IN ('own_device', 'person')),
+        allow_clipboard INTEGER NOT NULL DEFAULT 0 CHECK(allow_clipboard IN (0, 1))
       )
     ''');
   }
@@ -1018,6 +1103,21 @@ class LocalItemRepository implements ItemStore {
     ''');
   }
 
+  static Future<bool> _isFolderLockedTx(
+    DatabaseExecutor executor,
+    String? folderId,
+  ) async {
+    if (folderId == null) return false;
+    final rows = await executor.query(
+      'collections',
+      columns: ['is_locked'],
+      where: "id = ? AND kind = 'folder' AND deleted_at IS NULL",
+      whereArgs: [folderId],
+      limit: 1,
+    );
+    return rows.isNotEmpty && rows.single['is_locked'] == 1;
+  }
+
   static Future<void> _appendSnapshot(
     DatabaseExecutor executor,
     String id,
@@ -1031,6 +1131,10 @@ class LocalItemRepository implements ItemStore {
       whereArgs: [id],
       limit: 1,
     )).single;
+    if (!legacy &&
+        await _isFolderLockedTx(executor, item['folder_id'] as String?)) {
+      return;
+    }
     final sequence = identity['next_seq'] as int;
     final topicRows = legacy
         ? <Map<String, Object?>>[]
@@ -1087,12 +1191,24 @@ class LocalItemRepository implements ItemStore {
       whereArgs: [id],
       limit: 1,
     )).single;
+    if (collection['kind'] == 'folder' && collection['is_locked'] == 1) {
+      return;
+    }
+    if (collection['kind'] == 'topic' &&
+        await _isFolderLockedTx(
+          executor,
+          collection['parent_folder_id'] as String?,
+        )) {
+      return;
+    }
     final sequence = identity['next_seq'] as int;
     final snapshot = <String, Object?>{
       'schema': 3,
       'id': id,
       'kind': collection['kind'],
       'name': collection['name'],
+      if (collection['parent_folder_id'] != null)
+        'parent_folder_id': collection['parent_folder_id'],
       'created_at': collection['created_at'],
       'updated_at': collection['updated_at'],
       'deleted_at': collection['deleted_at'],
@@ -1186,11 +1302,20 @@ class LocalItemRepository implements ItemStore {
           }
           if (existingCollection.isEmpty ||
               _remoteWins(existingCollection.single, snapshot, change)) {
+            final preservedParent = snapshot['kind'] == 'topic'
+                ? (snapshot['parent_folder_id'] as String? ??
+                      existingCollection.firstOrNull?['parent_folder_id']
+                          as String? ??
+                      inboxFolderId)
+                : null;
             await transaction.insert('collections', {
               'id': snapshot['id'],
               'kind': snapshot['kind'],
               'name': snapshot['name'],
               'name_key': (snapshot['name'] as String).toLowerCase(),
+              'parent_folder_id': preservedParent,
+              'is_locked': existingCollection.firstOrNull?['is_locked'] ?? 0,
+              'lock_hash': existingCollection.firstOrNull?['lock_hash'],
               'created_at': snapshot['created_at'],
               'updated_at': snapshot['updated_at'],
               'deleted_at': snapshot['deleted_at'],
@@ -2057,17 +2182,70 @@ class LocalItemRepository implements ItemStore {
     return listCollectionItems(query: query);
   }
 
+  Future<List<LocalItem>> listAllCollectionItems({
+    String query = '',
+    String? folderId,
+    String? topicId,
+    bool allowLocked = false,
+  }) => _queryCollectionItems(
+    query: query,
+    folderId: folderId,
+    topicId: topicId,
+    allowLocked: allowLocked,
+  );
+
   Future<List<LocalItem>> listCollectionItems({
     String query = '',
     String? folderId,
     String? topicId,
+    bool allowLocked = false,
+  }) => _queryCollectionItems(
+    query: query,
+    folderId: folderId,
+    topicId: topicId,
+    limit: 100,
+    allowLocked: allowLocked,
+  );
+
+  Future<List<LocalItem>> _queryCollectionItems({
+    String query = '',
+    String? folderId,
+    String? topicId,
+    int? limit,
+    bool allowLocked = false,
   }) async {
+    if (folderId != null &&
+        !allowLocked &&
+        await _isFolderLockedTx(_database, folderId)) {
+      return const [];
+    }
+    if (topicId != null && !allowLocked) {
+      final tRows = await _database.query(
+        'collections',
+        columns: ['parent_folder_id'],
+        where: "id = ? AND kind = 'topic' AND deleted_at IS NULL",
+        whereArgs: [topicId],
+        limit: 1,
+      );
+      if (tRows.isNotEmpty &&
+          await _isFolderLockedTx(
+            _database,
+            tRows.single['parent_folder_id'] as String?,
+          )) {
+        return const [];
+      }
+    }
     final search = query.trim();
+    final limitClause = limit == null ? '' : 'LIMIT $limit';
+    final lockedGuard = folderId == null || !allowLocked
+        ? "AND NOT EXISTS (SELECT 1 FROM collections cf WHERE cf.id = i.folder_id AND cf.kind = 'folder' AND cf.deleted_at IS NULL AND cf.is_locked = 1)"
+        : '';
     final rows = await _database.rawQuery(
       '''
       SELECT i.id, i.body, i.created_at, i.is_pinned, i.folder_id
       FROM items i
       WHERE i.deleted_at IS NULL
+        $lockedGuard
         AND (? = '' OR instr(lower(i.body), lower(?)) > 0)
         AND (? IS NULL OR i.folder_id = ?)
         AND (? IS NULL OR EXISTS (
@@ -2075,7 +2253,7 @@ class LocalItemRepository implements ItemStore {
           WHERE it.item_id = i.id AND it.topic_id = ?
         ))
       ORDER BY i.is_pinned DESC, i.created_at DESC, i.id DESC
-      LIMIT 100
+      $limitClause
       ''',
       [search, search, folderId, folderId, topicId, topicId],
     );
@@ -2161,7 +2339,38 @@ class LocalItemRepository implements ItemStore {
       folderId: row['folder_id'] as String,
       topicIds: topics.map((entry) => entry['topic_id'] as String).toList(),
       filePath: _photoPath(id),
+      noteId: row['note_id'] as String?,
     );
+  }
+
+  Future<PactCollection> ensureSmartTagsFolder() async {
+    final existing = await _database.query(
+      'collections',
+      where: "id = ? AND kind = 'folder' AND deleted_at IS NULL",
+      whereArgs: [smartTagsFolderId],
+      limit: 1,
+    );
+    if (existing.isNotEmpty) return PactCollection.fromRow(existing.single);
+    final now = DateTime.now().toUtc().millisecondsSinceEpoch;
+    await _database.transaction((transaction) async {
+      await transaction.insert('collections', {
+        'id': smartTagsFolderId,
+        'kind': 'folder',
+        'name': 'Smart Tags (NFC)',
+        'name_key': 'smart tags (nfc)',
+        'created_at': now,
+        'updated_at': now,
+        'deleted_at': null,
+      }, conflictAlgorithm: ConflictAlgorithm.replace);
+      await _appendCollectionSnapshot(transaction, smartTagsFolderId, 'upsert');
+    });
+    final row = (await _database.query(
+      'collections',
+      where: 'id = ?',
+      whereArgs: [smartTagsFolderId],
+      limit: 1,
+    )).single;
+    return PactCollection.fromRow(row);
   }
 
   Future<PhotoImportResult> importPhoto(
@@ -2169,12 +2378,27 @@ class LocalItemRepository implements ItemStore {
     Stream<List<int>> bytes, {
     String folderId = inboxFolderId,
     List<String> topicIds = const [],
+    String? noteId,
   }) async {
+    var resolvedFolderId = folderId;
+    if (noteId != null) {
+      final noteRows = await _database.query(
+        'items',
+        columns: ['folder_id'],
+        where: 'id = ? AND deleted_at IS NULL',
+        whereArgs: [noteId],
+        limit: 1,
+      );
+      if (noteRows.isEmpty) {
+        throw StateError('Target note is no longer active.');
+      }
+      resolvedFolderId = noteRows.single['folder_id'] as String;
+    }
     final folder = await _database.query(
       'collections',
       columns: ['id'],
       where: "id = ? AND kind = 'folder' AND deleted_at IS NULL",
-      whereArgs: [folderId],
+      whereArgs: [resolvedFolderId],
       limit: 1,
     );
     if (folder.isEmpty) throw StateError('Choose an available folder.');
@@ -2241,9 +2465,27 @@ class LocalItemRepository implements ItemStore {
         limit: 1,
       );
       if (existing.isNotEmpty) {
-        if (!await File(_photoPath(existing.single['id'] as String)).exists()) {
+        final existingId = existing.single['id'] as String;
+        if (!await File(_photoPath(existingId)).exists()) {
           throw StateError(
             'An existing PACT photo is missing its file. Repair the photo store before importing it again.',
+          );
+        }
+        if (noteId != null && existing.single['note_id'] == null) {
+          await _database.update(
+            'photos',
+            {'note_id': noteId, 'folder_id': resolvedFolderId},
+            where: 'id = ?',
+            whereArgs: [existingId],
+          );
+          final refreshed = (await _database.query(
+            'photos',
+            where: 'id = ?',
+            whereArgs: [existingId],
+          )).single;
+          return PhotoImportResult(
+            await _photoFromRow(refreshed),
+            alreadyPresent: true,
           );
         }
         return PhotoImportResult(
@@ -2277,7 +2519,8 @@ class LocalItemRepository implements ItemStore {
             'byte_length': length,
             'sha256_hex': digest,
             'created_at': DateTime.now().toUtc().millisecondsSinceEpoch,
-            'folder_id': folderId,
+            'folder_id': resolvedFolderId,
+            'note_id': noteId,
           });
           for (final topicId in topicIds) {
             await transaction.insert('photo_topics', {
@@ -2305,22 +2548,34 @@ class LocalItemRepository implements ItemStore {
     String query = '',
     String? folderId,
     String? topicId,
+    String? noteId,
     bool inBin = false,
+    bool allowLocked = false,
   }) async {
+    if (folderId != null &&
+        !allowLocked &&
+        await _isFolderLockedTx(_database, folderId)) {
+      return const [];
+    }
     final search = query.trim();
+    final lockedGuard = folderId == null || !allowLocked
+        ? "AND NOT EXISTS (SELECT 1 FROM collections cf WHERE cf.id = p.folder_id AND cf.kind = 'folder' AND cf.deleted_at IS NULL AND cf.is_locked = 1)"
+        : '';
     final rows = await _database.rawQuery(
       '''
       SELECT p.* FROM photos p
       WHERE ${inBin ? 'p.deleted_at IS NOT NULL AND p.bin_local = 1' : 'p.deleted_at IS NULL'}
+        $lockedGuard
         AND (? = '' OR instr(lower(p.name), lower(?)) > 0)
         AND (? IS NULL OR p.folder_id = ?)
+        AND (? IS NULL OR p.note_id = ?)
         AND (? IS NULL OR EXISTS (
           SELECT 1 FROM photo_topics t
           WHERE t.photo_id = p.id AND t.topic_id = ?
         ))
       ORDER BY p.created_at DESC, p.id DESC LIMIT 100
     ''',
-      [search, search, folderId, folderId, topicId, topicId],
+      [search, search, folderId, folderId, noteId, noteId, topicId, topicId],
     );
     final photos = <LocalPhoto>[];
     for (final row in rows) {
@@ -2329,8 +2584,80 @@ class LocalItemRepository implements ItemStore {
     return photos;
   }
 
+  Future<List<LocalPhoto>> photosForNote(
+    String noteId, {
+    bool allowLocked = false,
+  }) => listPhotos(noteId: noteId, allowLocked: allowLocked);
+
+  Future<Map<String, List<LocalPhoto>>> photosForNotes(
+    List<String> noteIds, {
+    bool allowLocked = false,
+  }) async {
+    if (noteIds.isEmpty) return const {};
+    final placeholders = List.filled(noteIds.length, '?').join(',');
+    final lockedGuard = allowLocked
+        ? ''
+        : "AND NOT EXISTS (SELECT 1 FROM collections cf WHERE cf.id = p.folder_id AND cf.kind = 'folder' AND cf.deleted_at IS NULL AND cf.is_locked = 1)";
+    final rows = await _database.rawQuery('''
+      SELECT p.* FROM photos p
+      WHERE p.deleted_at IS NULL
+        AND p.note_id IN ($placeholders)
+        $lockedGuard
+      ORDER BY p.created_at ASC, p.id ASC
+    ''', noteIds);
+    final grouped = <String, List<LocalPhoto>>{};
+    for (final row in rows) {
+      final photo = await _photoFromRow(row);
+      final targetNote = photo.noteId;
+      if (targetNote != null) {
+        (grouped[targetNote] ??= <LocalPhoto>[]).add(photo);
+      }
+    }
+    return grouped;
+  }
+
+  Future<void> attachPhotoToNote(String photoId, String noteId) async {
+    await _database.transaction((transaction) async {
+      final noteRows = await transaction.query(
+        'items',
+        columns: ['folder_id'],
+        where: 'id = ? AND deleted_at IS NULL',
+        whereArgs: [noteId],
+        limit: 1,
+      );
+      if (noteRows.isEmpty) throw StateError('Note is unavailable.');
+      final updated = await transaction.update(
+        'photos',
+        {
+          'note_id': noteId,
+          'folder_id': noteRows.single['folder_id'] as String,
+        },
+        where: 'id = ? AND deleted_at IS NULL',
+        whereArgs: [photoId],
+      );
+      if (updated == 0) throw StateError('Photo is unavailable.');
+    });
+  }
+
+  Future<void> detachPhotoFromNote(String photoId) async {
+    await _database.update(
+      'photos',
+      {'note_id': null},
+      where: 'id = ? AND deleted_at IS NULL',
+      whereArgs: [photoId],
+    );
+  }
+
   Future<List<Map<String, Object?>>> photoManifest() async {
-    final rows = await _database.query('photos', orderBy: 'id ASC');
+    final rows = await _database.rawQuery('''
+      SELECT p.* FROM photos p
+      WHERE NOT EXISTS (
+        SELECT 1 FROM collections cf
+        WHERE cf.id = p.folder_id AND cf.kind = 'folder'
+          AND cf.deleted_at IS NULL AND cf.is_locked = 1
+      )
+      ORDER BY p.id ASC
+    ''');
     if (rows.length > maxPhotoRecords) {
       throw StateError('Too many photo records to sync safely.');
     }
@@ -2346,6 +2673,7 @@ class LocalItemRepository implements ItemStore {
         'created_at': photo.createdAt.millisecondsSinceEpoch,
         'deleted_at': photo.deletedAt?.millisecondsSinceEpoch,
         'folder_id': photo.folderId,
+        if (photo.noteId != null) 'note_id': photo.noteId,
         'topic_ids': photo.topicIds,
       });
     }
@@ -2362,6 +2690,7 @@ class LocalItemRepository implements ItemStore {
     final created = raw['created_at'];
     final deleted = raw['deleted_at'];
     final folder = raw['folder_id'];
+    final noteId = raw['note_id'];
     final topics = raw['topic_ids'];
     if (id is! String ||
         !RegExp(r'^[a-f0-9-]{36}$').hasMatch(id) ||
@@ -2381,6 +2710,8 @@ class LocalItemRepository implements ItemStore {
         folder is! String ||
         folder.isEmpty ||
         folder.length > 256 ||
+        (noteId != null &&
+            (noteId is! String || noteId.isEmpty || noteId.length > 64)) ||
         topics is! List ||
         topics.length > 20 ||
         topics.any((topic) => topic is! String || topic.length > 256)) {
@@ -2399,6 +2730,7 @@ class LocalItemRepository implements ItemStore {
       'created_at': created,
       'deleted_at': deleted,
       'folder_id': folder,
+      'note_id': ?noteId,
       'topic_ids': topicIds,
     };
   }
@@ -2757,12 +3089,18 @@ class LocalItemRepository implements ItemStore {
     }
   }
 
-  Future<List<PactCollection>> listCollections(String kind) async {
+  Future<List<PactCollection>> listCollections(
+    String kind, {
+    String? parentFolderId,
+  }) async {
     _checkCollectionKind(kind);
+    final filterByParent = kind == 'topic' && parentFolderId != null;
     final rows = await _database.query(
       'collections',
-      where: 'kind = ? AND deleted_at IS NULL',
-      whereArgs: [kind],
+      where: filterByParent
+          ? "kind = ? AND deleted_at IS NULL AND COALESCE(parent_folder_id, 'inbox') = ?"
+          : 'kind = ? AND deleted_at IS NULL',
+      whereArgs: filterByParent ? [kind, parentFolderId] : [kind],
       orderBy: kind == 'folder'
           ? "CASE WHEN id = 'inbox' THEN 0 ELSE 1 END, name_key, id"
           : 'name_key, id',
@@ -2790,15 +3128,25 @@ class LocalItemRepository implements ItemStore {
     DatabaseExecutor executor,
     String kind,
     String name,
-    String? exceptId,
-  ) async {
+    String? exceptId, {
+    String? parentFolderId,
+  }) async {
     final existing = await executor.query(
       'collections',
       columns: ['id'],
-      where:
-          'kind = ? AND name_key = ? AND deleted_at IS NULL'
-          '${exceptId == null ? '' : ' AND id != ?'}',
-      whereArgs: [kind, name.toLowerCase(), ?exceptId],
+      where: kind == 'topic'
+          ? "kind = ? AND COALESCE(parent_folder_id, 'inbox') = ? AND name_key = ? AND deleted_at IS NULL"
+                '${exceptId == null ? '' : ' AND id != ?'}'
+          : 'kind = ? AND name_key = ? AND deleted_at IS NULL'
+                '${exceptId == null ? '' : ' AND id != ?'}',
+      whereArgs: kind == 'topic'
+          ? [
+              kind,
+              parentFolderId ?? inboxFolderId,
+              name.toLowerCase(),
+              ?exceptId,
+            ]
+          : [kind, name.toLowerCase(), ?exceptId],
       limit: 1,
     );
     if (existing.isNotEmpty) {
@@ -2806,24 +3154,104 @@ class LocalItemRepository implements ItemStore {
     }
   }
 
-  Future<PactCollection> createCollection(String kind, String name) async {
+  Future<PactCollection> createCollection(
+    String kind,
+    String name, {
+    String? parentFolderId,
+    bool isLocked = false,
+    String? passcodeHash,
+  }) async {
     _checkCollectionKind(kind);
     final clean = _collectionName(name);
+    final resolvedParent = kind == 'topic'
+        ? (parentFolderId ?? inboxFolderId)
+        : null;
+    final lockedFlag = kind == 'folder' && isLocked;
     final id = _newId();
     final now = DateTime.now().toUtc().millisecondsSinceEpoch;
     await _database.transaction((transaction) async {
-      await _ensureUniqueCollectionName(transaction, kind, clean, null);
+      if (resolvedParent != null) {
+        final parent = await transaction.query(
+          'collections',
+          columns: ['id'],
+          where: "id = ? AND kind = 'folder' AND deleted_at IS NULL",
+          whereArgs: [resolvedParent],
+          limit: 1,
+        );
+        if (parent.isEmpty) {
+          throw StateError('Choose an existing parent folder for this topic.');
+        }
+      }
+      await _ensureUniqueCollectionName(
+        transaction,
+        kind,
+        clean,
+        null,
+        parentFolderId: resolvedParent,
+      );
       await transaction.insert('collections', {
         'id': id,
         'kind': kind,
         'name': clean,
         'name_key': clean.toLowerCase(),
+        'parent_folder_id': resolvedParent,
+        'is_locked': lockedFlag ? 1 : 0,
+        'lock_hash': lockedFlag ? passcodeHash : null,
         'created_at': now,
         'updated_at': now,
       });
       await _appendCollectionSnapshot(transaction, id, 'upsert');
     });
-    return PactCollection(id: id, name: clean, kind: kind);
+    return PactCollection(
+      id: id,
+      name: clean,
+      kind: kind,
+      parentFolderId: resolvedParent,
+      isLocked: lockedFlag,
+      hasPasscode: lockedFlag && (passcodeHash ?? '').isNotEmpty,
+    );
+  }
+
+  Future<void> setFolderLocked(
+    String folderId, {
+    required bool locked,
+    String? passcodeHash,
+  }) async {
+    await _database.transaction((transaction) async {
+      final rows = await transaction.query(
+        'collections',
+        columns: ['id', 'updated_at'],
+        where: "id = ? AND kind = 'folder' AND deleted_at IS NULL",
+        whereArgs: [folderId],
+        limit: 1,
+      );
+      if (rows.isEmpty) throw StateError('This folder is unavailable.');
+      await transaction.update(
+        'collections',
+        {
+          'is_locked': locked ? 1 : 0,
+          'lock_hash': locked ? passcodeHash : null,
+          'updated_at': max(
+            DateTime.now().toUtc().millisecondsSinceEpoch,
+            (rows.single['updated_at'] as int) + 1,
+          ),
+        },
+        where: 'id = ?',
+        whereArgs: [folderId],
+      );
+    });
+  }
+
+  Future<bool> checkFolderPasscode(String folderId, String passcode) async {
+    final rows = await _database.query(
+      'collections',
+      columns: ['lock_hash'],
+      where: "id = ? AND kind = 'folder' AND deleted_at IS NULL",
+      whereArgs: [folderId],
+      limit: 1,
+    );
+    if (rows.isEmpty) return false;
+    return verifyFolderPasscode(passcode, rows.single['lock_hash'] as String?);
   }
 
   Future<void> renameCollection(String id, String name) async {
@@ -2838,7 +3266,14 @@ class LocalItemRepository implements ItemStore {
       );
       if (rows.isEmpty) throw StateError('This folder or topic is gone.');
       final kind = rows.single['kind'] as String;
-      await _ensureUniqueCollectionName(transaction, kind, clean, id);
+      final parentId = rows.single['parent_folder_id'] as String?;
+      await _ensureUniqueCollectionName(
+        transaction,
+        kind,
+        clean,
+        id,
+        parentFolderId: parentId,
+      );
       await transaction.update(
         'collections',
         {
@@ -2895,6 +3330,41 @@ class LocalItemRepository implements ItemStore {
           where: 'folder_id = ? AND deleted_at IS NULL',
           whereArgs: [id],
         );
+        // Clean up child topics nested inside the deleted folder.
+        final childTopics = await transaction.query(
+          'collections',
+          columns: ['id', 'updated_at'],
+          where:
+              "kind = 'topic' AND parent_folder_id = ? AND deleted_at IS NULL",
+          whereArgs: [id],
+        );
+        final topicDeleteTs = DateTime.now().toUtc().millisecondsSinceEpoch;
+        for (final topicRow in childTopics) {
+          final topicId = topicRow['id'] as String;
+          await transaction.delete(
+            'item_topics',
+            where: 'topic_id = ?',
+            whereArgs: [topicId],
+          );
+          await transaction.delete(
+            'photo_topics',
+            where: 'topic_id = ?',
+            whereArgs: [topicId],
+          );
+          await transaction.update(
+            'collections',
+            {
+              'deleted_at': topicDeleteTs,
+              'updated_at': max(
+                topicDeleteTs,
+                (topicRow['updated_at'] as int) + 1,
+              ),
+            },
+            where: 'id = ?',
+            whereArgs: [topicId],
+          );
+          await _appendCollectionSnapshot(transaction, topicId, 'delete');
+        }
       } else {
         final notes = await transaction.rawQuery(
           '''
@@ -2991,6 +3461,12 @@ class LocalItemRepository implements ItemStore {
           ),
         },
         where: 'id = ?',
+        whereArgs: [itemId],
+      );
+      await transaction.update(
+        'photos',
+        {'folder_id': folderId},
+        where: 'note_id = ? AND deleted_at IS NULL',
         whereArgs: [itemId],
       );
       await _appendSnapshot(transaction, itemId, 'upsert');
@@ -3119,6 +3595,12 @@ class LocalItemRepository implements ItemStore {
         where: 'id = ?',
         whereArgs: [itemId],
       );
+      await transaction.update(
+        'photos',
+        {'folder_id': folderId},
+        where: 'note_id = ? AND deleted_at IS NULL',
+        whereArgs: [itemId],
+      );
       await transaction.delete(
         'item_topics',
         where: 'item_id = ?',
@@ -3134,7 +3616,10 @@ class LocalItemRepository implements ItemStore {
     });
   }
 
-  Future<LocalItem?> activeTextNote(String id) async {
+  Future<LocalItem?> activeTextNote(
+    String id, {
+    bool includeLocked = true,
+  }) async {
     final rows = await _database.query(
       'items',
       columns: ['id', 'body', 'created_at', 'is_pinned', 'folder_id'],
@@ -3144,6 +3629,9 @@ class LocalItemRepository implements ItemStore {
     );
     if (rows.isEmpty) return null;
     final item = LocalItem.fromRow(rows.single);
+    if (!includeLocked && await _isFolderLockedTx(_database, item.folderId)) {
+      return null;
+    }
     return LocalItem(
       id: item.id,
       body: item.body,
@@ -3227,12 +3715,18 @@ class LocalItemRepository implements ItemStore {
       throw ArgumentError('Keep this item under $maxBodyLength characters.');
     }
     return _database.transaction((transaction) async {
-      final existing = await transaction.query(
-        'items',
-        columns: ['id'],
-        where: "kind = 'text' AND deleted_at IS NULL AND body = ?",
-        whereArgs: [value],
-        limit: 1,
+      final existing = await transaction.rawQuery(
+        '''
+        SELECT i.id FROM items i
+        WHERE i.kind = 'text' AND i.deleted_at IS NULL AND i.body = ?
+          AND NOT EXISTS (
+            SELECT 1 FROM collections cf
+            WHERE cf.id = i.folder_id AND cf.kind = 'folder'
+              AND cf.deleted_at IS NULL AND cf.is_locked = 1
+          )
+        LIMIT 1
+        ''',
+        [value],
       );
       if (existing.isNotEmpty) return false;
       final id = _newId();
@@ -3380,7 +3874,13 @@ class LocalItemRepository implements ItemStore {
   Future<List<TrustedPeerEntry>> listOwnDevices() async {
     final rows = await _database.query(
       'trusted_peers',
-      columns: ['peer_id', 'actor_id', 'added_at', 'relationship'],
+      columns: [
+        'peer_id',
+        'actor_id',
+        'added_at',
+        'relationship',
+        'allow_clipboard',
+      ],
       where: 'relationship = ?',
       whereArgs: [PeerRelationship.ownDevice.storageValue],
       orderBy: 'added_at DESC',
@@ -3397,9 +3897,33 @@ class LocalItemRepository implements ItemStore {
               row['added_at'] as int,
               isUtc: true,
             ),
+            allowClipboard: row['allow_clipboard'] == 1,
           ),
         )
         .toList(growable: false);
+  }
+
+  Future<void> setPeerClipboardAllowed(
+    String peerId, {
+    required bool allowed,
+  }) async {
+    await _database.update(
+      'trusted_peers',
+      {'allow_clipboard': allowed ? 1 : 0},
+      where: 'peer_id = ? AND relationship = ?',
+      whereArgs: [peerId, PeerRelationship.ownDevice.storageValue],
+    );
+  }
+
+  Future<bool> isPeerClipboardAllowed(String peerId) async {
+    final rows = await _database.query(
+      'trusted_peers',
+      columns: ['allow_clipboard'],
+      where: 'peer_id = ? AND relationship = ?',
+      whereArgs: [peerId, PeerRelationship.ownDevice.storageValue],
+      limit: 1,
+    );
+    return rows.isNotEmpty && rows.single['allow_clipboard'] == 1;
   }
 
   Future<List<TrustedPeerEntry>> listPeople() async {
@@ -3517,7 +4041,7 @@ class LocalItemRepository implements ItemStore {
     await _database.transaction((transaction) async {
       final current = await transaction.query(
         'items',
-        columns: ['body', 'created_at', 'updated_at', 'is_pinned'],
+        columns: ['body', 'created_at', 'updated_at', 'is_pinned', 'folder_id'],
         where: 'id = ? AND deleted_at IS NULL',
         whereArgs: [id],
         limit: 1,
@@ -3536,6 +4060,7 @@ class LocalItemRepository implements ItemStore {
         'created_at': current.single['created_at'],
         'deleted_at': now,
         'is_pinned': current.single['is_pinned'],
+        'folder_id': current.single['folder_id'] as String? ?? inboxFolderId,
       });
       final updated = await transaction.update(
         'items',
@@ -3565,9 +4090,15 @@ class LocalItemRepository implements ItemStore {
     final search = query.trim();
     final rows = await _database.rawQuery(
       '''
-      SELECT id, body, created_at, deleted_at, is_pinned FROM recycle_bin
-      WHERE (? = '' OR instr(lower(body), lower(?)) > 0)
-      ORDER BY deleted_at DESC, id DESC LIMIT 100
+      SELECT b.id, b.body, b.created_at, b.deleted_at, b.is_pinned
+      FROM recycle_bin b
+      WHERE (? = '' OR instr(lower(b.body), lower(?)) > 0)
+        AND NOT EXISTS (
+          SELECT 1 FROM collections cf
+          WHERE cf.id = b.folder_id AND cf.kind = 'folder'
+            AND cf.deleted_at IS NULL AND cf.is_locked = 1
+        )
+      ORDER BY b.deleted_at DESC, b.id DESC LIMIT 100
     ''',
       [search, search],
     );
@@ -3588,6 +4119,16 @@ class LocalItemRepository implements ItemStore {
         throw StateError('This note is no longer in the Recycle Bin.');
       }
       final old = BinnedItem.fromRow(rows.single);
+      final savedFolderId =
+          rows.single['folder_id'] as String? ?? inboxFolderId;
+      final folderActive = (await transaction.query(
+        'collections',
+        columns: ['id'],
+        where: "id = ? AND kind = 'folder' AND deleted_at IS NULL",
+        whereArgs: [savedFolderId],
+        limit: 1,
+      )).isNotEmpty;
+      final targetFolderId = folderActive ? savedFolderId : inboxFolderId;
       final restoredId = _newId();
       final now = DateTime.now().toUtc();
       await transaction.insert('items', {
@@ -3597,6 +4138,7 @@ class LocalItemRepository implements ItemStore {
         'created_at': now.millisecondsSinceEpoch,
         'updated_at': now.millisecondsSinceEpoch,
         'is_pinned': old.isPinned ? 1 : 0,
+        'folder_id': targetFolderId,
       });
       await _appendSnapshot(transaction, restoredId, 'upsert');
       await transaction.delete('recycle_bin', where: 'id = ?', whereArgs: [id]);
@@ -3605,6 +4147,7 @@ class LocalItemRepository implements ItemStore {
         body: old.body,
         createdAt: now,
         isPinned: old.isPinned,
+        folderId: targetFolderId,
       );
     });
   }
@@ -3613,12 +4156,26 @@ class LocalItemRepository implements ItemStore {
   Future<int> restoreAllFromBin() async {
     await purgeExpiredBin();
     return _database.transaction((transaction) async {
-      final rows = await transaction.query(
-        'recycle_bin',
-        orderBy: 'deleted_at ASC, id ASC',
-      );
+      final rows = await transaction.rawQuery('''
+        SELECT b.* FROM recycle_bin b
+        WHERE NOT EXISTS (
+          SELECT 1 FROM collections cf
+          WHERE cf.id = b.folder_id AND cf.kind = 'folder'
+            AND cf.deleted_at IS NULL AND cf.is_locked = 1
+        )
+        ORDER BY b.deleted_at ASC, b.id ASC
+      ''');
       for (final row in rows) {
         final old = BinnedItem.fromRow(row);
+        final savedFolderId = row['folder_id'] as String? ?? inboxFolderId;
+        final folderActive = (await transaction.query(
+          'collections',
+          columns: ['id'],
+          where: "id = ? AND kind = 'folder' AND deleted_at IS NULL",
+          whereArgs: [savedFolderId],
+          limit: 1,
+        )).isNotEmpty;
+        final targetFolderId = folderActive ? savedFolderId : inboxFolderId;
         final id = _newId();
         final now = DateTime.now().toUtc().millisecondsSinceEpoch;
         await transaction.insert('items', {
@@ -3628,10 +4185,15 @@ class LocalItemRepository implements ItemStore {
           'created_at': now,
           'updated_at': now,
           'is_pinned': old.isPinned ? 1 : 0,
+          'folder_id': targetFolderId,
         });
         await _appendSnapshot(transaction, id, 'upsert');
+        await transaction.delete(
+          'recycle_bin',
+          where: 'id = ?',
+          whereArgs: [old.id],
+        );
       }
-      await transaction.delete('recycle_bin');
       return rows.length;
     });
   }

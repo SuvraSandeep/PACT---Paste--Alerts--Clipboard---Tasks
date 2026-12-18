@@ -12,12 +12,14 @@ class SettingsPanel extends StatelessWidget {
     required this.openDevices,
     required this.openBin,
     required this.openRepository,
+    this.loadSampleWorkspace,
   });
 
   final AppearanceController appearance;
   final VoidCallback openDevices;
   final VoidCallback openBin;
   final Future<ItemStore> Function() openRepository;
+  final Future<void> Function()? loadSampleWorkspace;
 
   Future<void> _change(
     BuildContext context,
@@ -127,7 +129,7 @@ class SettingsPanel extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 24),
-            Text('PRIVACY & DEVICES', style: theme.textTheme.labelLarge),
+            Text('DEVICES & RECOVERY', style: theme.textTheme.labelLarge),
             const SizedBox(height: 8),
             Card.outlined(
               child: Column(
@@ -171,6 +173,23 @@ class SettingsPanel extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 24),
+            if (loadSampleWorkspace != null) ...[
+              Text('TRY PACT', style: theme.textTheme.labelLarge),
+              const SizedBox(height: 8),
+              Card.outlined(
+                child: ListTile(
+                  key: const Key('settings-load-samples'),
+                  leading: const Icon(Icons.auto_awesome_outlined),
+                  title: const Text('Load sample workspace'),
+                  subtitle: const Text(
+                    'Adds three clearly labelled fake notes. Safe to repeat; existing notes stay untouched.',
+                  ),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: loadSampleWorkspace,
+                ),
+              ),
+              const SizedBox(height: 24),
+            ],
             Text('ABOUT', style: theme.textTheme.labelLarge),
             const SizedBox(height: 8),
             Card.outlined(
@@ -212,39 +231,59 @@ class _ThemeTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final (label, background, accent) = switch (option) {
+    final (label, background, accent, secondary) = switch (option) {
       PactTheme.system => (
         'System',
         const Color(0xFFCBD5E1),
+        const Color(0xFF38BDF8),
         const Color(0xFF38BDF8),
       ),
       PactTheme.light => (
         'Light',
         const Color(0xFFF8FAFC),
         const Color(0xFF0284C7),
+        const Color(0xFF0284C7),
       ),
       PactTheme.dark => (
         'Dark',
         const Color(0xFF06090D),
+        const Color(0xFF38BDF8),
         const Color(0xFF38BDF8),
       ),
       PactTheme.neon => (
         'Neon',
         const Color(0xFF080511),
         const Color(0xFFDD5CFF),
+        const Color(0xFFDD5CFF),
       ),
       PactTheme.forest => (
         'Forest',
         const Color(0xFF08120F),
+        const Color(0xFF34D399),
         const Color(0xFF34D399),
       ),
       PactTheme.sunset => (
         'Sunset',
         const Color(0xFF170D0B),
         const Color(0xFFFFA45B),
+        const Color(0xFFFFA45B),
+      ),
+      PactTheme.cyberpunk => (
+        'Cyberpunk',
+        const Color(0xFF030308),
+        const Color(0xFF00F0FF),
+        const Color(0xFFD946EF),
       ),
     };
+    final theme = Theme.of(context);
     return Card.outlined(
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(14),
+        side: BorderSide(
+          color: selected ? accent : theme.colorScheme.outlineVariant,
+          width: selected ? 1.8 : 1,
+        ),
+      ),
       child: InkWell(
         key: Key('theme-${option.name}'),
         onTap: onTap,
@@ -259,6 +298,9 @@ class _ThemeTile extends StatelessWidget {
                 decoration: BoxDecoration(
                   color: background,
                   borderRadius: BorderRadius.circular(9),
+                  border: option == PactTheme.cyberpunk
+                      ? Border.all(color: secondary.withValues(alpha: 0.45))
+                      : null,
                 ),
                 padding: const EdgeInsets.all(10),
                 child: Column(
@@ -276,13 +318,13 @@ class _ThemeTile extends StatelessWidget {
                     Container(
                       width: 75,
                       height: 5,
-                      color: accent.withValues(alpha: 0.5),
+                      color: secondary.withValues(alpha: 0.65),
                     ),
                     const SizedBox(height: 5),
                     Container(
                       width: 55,
                       height: 5,
-                      color: accent.withValues(alpha: 0.3),
+                      color: secondary.withValues(alpha: 0.35),
                     ),
                   ],
                 ),
