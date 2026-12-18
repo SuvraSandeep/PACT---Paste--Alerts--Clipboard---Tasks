@@ -1,8 +1,10 @@
 # Public release status
 
-**Updated:** 16 December 2026
+**Updated:** 18 December 2026
 
 The current public source and matching Android and Windows downloads are [v12.0.0-preview.1](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v12.0.0-preview.1). Earlier previews are listed in the [release history](RELEASE_HISTORY.md).
+
+No later build is recommended in this public repository yet. Do not assume a feature seen in a development preview is available in the public v12 download.
 
 Before recommending a later public version, the project will check:
 
