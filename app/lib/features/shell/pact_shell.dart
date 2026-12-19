@@ -102,6 +102,9 @@ class _PactShellState extends State<PactShell> with WidgetsBindingObserver {
 
   PactSection selectedSection = PactSection.inbox;
   bool _sidebarCollapsed = false;
+  bool _foldersExpanded = false;
+  bool _spacesExpanded = false;
+  final Set<String> _expandedFolderIds = <String>{};
   Future<ItemStore>? _storeFuture;
   Future<NoiseLanNode>? _nodeFuture;
   IncomingTextFiles? _incomingTextFiles;
@@ -591,6 +594,9 @@ class _PactShellState extends State<PactShell> with WidgetsBindingObserver {
       _pushBackHistory();
     }
     ctrl.selectFolder(folderId);
+    if (folderId != null) {
+      setState(() => _foldersExpanded = true);
+    }
     if (selectedSection != targetSection) {
       setState(() => selectedSection = targetSection);
       _searchController.text = ctrl.searchQuery;
@@ -611,6 +617,10 @@ class _PactShellState extends State<PactShell> with WidgetsBindingObserver {
       _pushBackHistory();
     }
     ctrl.selectTopicInFolder(folderId, topicId);
+    setState(() {
+      _foldersExpanded = true;
+      _expandedFolderIds.add(folderId);
+    });
     if (selectedSection != targetSection) {
       setState(() => selectedSection = targetSection);
       _searchController.text = ctrl.searchQuery;
@@ -1038,15 +1048,33 @@ class _PactShellState extends State<PactShell> with WidgetsBindingObserver {
               inboxController: _inboxController,
               todoController: _todoController,
               liveWebCount: WebSyncController.instance.sessions.length,
+              foldersExpanded: _foldersExpanded,
+              spacesExpanded: _spacesExpanded,
+              expandedFolderIds: _expandedFolderIds,
+              onToggleFolders: () =>
+                  setState(() => _foldersExpanded = !_foldersExpanded),
+              onToggleSpaces: () =>
+                  setState(() => _spacesExpanded = !_spacesExpanded),
+              onToggleFolder: (id) => setState(() {
+                if (!_expandedFolderIds.add(id)) _expandedFolderIds.remove(id);
+              }),
               onToggleCollapse: () =>
                   setState(() => _sidebarCollapsed = !_sidebarCollapsed),
               onCloseDrawer: _closeDrawerIfOpen,
               onNewNote: () => _triggerInboxAction(() => activeCtrl.onNewNote),
               onQuickPaste: () =>
                   _triggerInboxAction(() => activeCtrl.onQuickPaste),
-              onCreateFolder: () =>
-                  _triggerInboxAction(() => activeCtrl.onCreateFolder),
-              onCreateTopicInFolder: _triggerTopicInFolder,
+              onCreateFolder: () {
+                setState(() => _foldersExpanded = true);
+                _triggerInboxAction(() => activeCtrl.onCreateFolder);
+              },
+              onCreateTopicInFolder: (folder) {
+                setState(() {
+                  _foldersExpanded = true;
+                  _expandedFolderIds.add(folder.id);
+                });
+                _triggerTopicInFolder(folder);
+              },
               onCollectionActions: (collection) {
                 _closeDrawerIfOpen();
                 activeCtrl.onCollectionActions?.call(collection);
@@ -1150,6 +1178,12 @@ class _PactSidebar extends StatelessWidget {
     required this.inboxController,
     required this.todoController,
     required this.liveWebCount,
+    required this.foldersExpanded,
+    required this.spacesExpanded,
+    required this.expandedFolderIds,
+    required this.onToggleFolders,
+    required this.onToggleSpaces,
+    required this.onToggleFolder,
     required this.onToggleCollapse,
     required this.onCloseDrawer,
     required this.onNewNote,
@@ -1171,6 +1205,12 @@ class _PactSidebar extends StatelessWidget {
   final InboxWorkspaceController inboxController;
   final InboxWorkspaceController todoController;
   final int liveWebCount;
+  final bool foldersExpanded;
+  final bool spacesExpanded;
+  final Set<String> expandedFolderIds;
+  final VoidCallback onToggleFolders;
+  final VoidCallback onToggleSpaces;
+  final ValueChanged<String> onToggleFolder;
   final VoidCallback onToggleCollapse;
   final VoidCallback onCloseDrawer;
   final VoidCallback onNewNote;
@@ -1313,87 +1353,101 @@ class _PactSidebar extends StatelessWidget {
                       ),
                       _SidebarGroupHeader(
                         title: inTodo ? 'TO-DO FOLDERS' : 'FOLDERS',
+                        key: const Key('sidebar-folders-header'),
+                        expanded: foldersExpanded,
+                        onToggle: onToggleFolders,
                         trailingKey: attachPrimaryKeys
                             ? const Key('new-folder')
                             : null,
                         trailingTooltip: 'New folder',
                         onTrailingTap: onCreateFolder,
                       ),
-                      for (final folder in activeController.folders) ...[
-                        _SidebarNavRow(
-                          key: attachPrimaryKeys
-                              ? (folder.id ==
-                                        LocalItemRepository.smartTagsFolderId
-                                    ? const Key('folder-smart-tags')
-                                    : Key('folder-${folder.id}'))
-                              : null,
-                          palette: palette,
-                          collapsed: false,
-                          icon: folder.isLocked
-                              ? (activeController.isFolderUnlocked(folder.id)
-                                    ? Icons.lock_open_outlined
-                                    : Icons.lock_outline)
-                              : (folder.id == LocalItemRepository.inboxFolderId
-                                    ? Icons.move_to_inbox_outlined
-                                    : folder.id ==
+                      if (foldersExpanded)
+                        for (final folder in activeController.folders) ...[
+                          _SidebarNavRow(
+                            key: attachPrimaryKeys
+                                ? (folder.id ==
                                           LocalItemRepository.smartTagsFolderId
-                                    ? Icons.nfc
-                                    : Icons.folder_outlined),
-                          selectedIcon: folder.isLocked
-                              ? (activeController.isFolderUnlocked(folder.id)
-                                    ? Icons.lock_open
-                                    : Icons.lock)
-                              : (folder.id == LocalItemRepository.inboxFolderId
-                                    ? Icons.move_to_inbox
-                                    : folder.id ==
-                                          LocalItemRepository.smartTagsFolderId
-                                    ? Icons.nfc
-                                    : Icons.folder),
-                          label: folder.name,
-                          selected:
-                              (inInbox || inTodo) &&
-                              activeController.folderId == folder.id &&
-                              activeController.topicId == null,
-                          onTap: () => onSelectFolder(folder.id),
-                          addKey: attachPrimaryKeys
-                              ? Key('new-topic-${folder.id}')
-                              : null,
-                          onAddTap: () => onCreateTopicInFolder(folder),
-                          addTooltip: 'New topic in ${folder.name}',
-                          moreKey: attachPrimaryKeys
-                              ? Key('folder-actions-${folder.id}')
-                              : null,
-                          onMoreTap: () => onCollectionActions(folder),
-                          moreTooltip: 'Manage ${folder.name} folder',
-                        ),
-                        if (!folder.isLocked ||
-                            activeController.isFolderUnlocked(folder.id))
-                          for (final topic in activeController.topicsForFolder(
-                            folder.id,
-                          ))
-                            Padding(
-                              padding: const EdgeInsets.only(left: 16),
-                              child: _SidebarNavRow(
-                                key: attachPrimaryKeys
-                                    ? Key('topic-${topic.id}')
-                                    : null,
-                                palette: palette,
-                                collapsed: false,
-                                icon: Icons.tag,
-                                selectedIcon: Icons.tag,
-                                label: topic.name,
-                                selected:
-                                    (inInbox || inTodo) &&
-                                    activeController.folderId == folder.id &&
-                                    activeController.topicId == topic.id,
-                                onTap: () =>
-                                    onSelectTopicInFolder(folder.id, topic.id),
-                                onMoreTap: () => onCollectionActions(topic),
-                                moreTooltip: 'Manage ${topic.name} topic',
+                                      ? const Key('folder-smart-tags')
+                                      : Key('folder-${folder.id}'))
+                                : null,
+                            palette: palette,
+                            collapsed: false,
+                            icon: folder.isLocked
+                                ? (activeController.isFolderUnlocked(folder.id)
+                                      ? Icons.lock_open_outlined
+                                      : Icons.lock_outline)
+                                : (folder.id ==
+                                          LocalItemRepository.inboxFolderId
+                                      ? Icons.move_to_inbox_outlined
+                                      : folder.id ==
+                                            LocalItemRepository
+                                                .smartTagsFolderId
+                                      ? Icons.nfc
+                                      : Icons.folder_outlined),
+                            selectedIcon: folder.isLocked
+                                ? (activeController.isFolderUnlocked(folder.id)
+                                      ? Icons.lock_open
+                                      : Icons.lock)
+                                : (folder.id ==
+                                          LocalItemRepository.inboxFolderId
+                                      ? Icons.move_to_inbox
+                                      : folder.id ==
+                                            LocalItemRepository
+                                                .smartTagsFolderId
+                                      ? Icons.nfc
+                                      : Icons.folder),
+                            label: folder.name,
+                            selected:
+                                (inInbox || inTodo) &&
+                                activeController.folderId == folder.id &&
+                                activeController.topicId == null,
+                            onTap: () => onSelectFolder(folder.id),
+                            expanded: expandedFolderIds.contains(folder.id),
+                            expandKey: Key('folder-expand-${folder.id}'),
+                            onExpandTap: () => onToggleFolder(folder.id),
+                            addKey: attachPrimaryKeys
+                                ? Key('new-topic-${folder.id}')
+                                : null,
+                            onAddTap: () => onCreateTopicInFolder(folder),
+                            addTooltip: 'New topic in ${folder.name}',
+                            moreKey: attachPrimaryKeys
+                                ? Key('folder-actions-${folder.id}')
+                                : null,
+                            onMoreTap: () => onCollectionActions(folder),
+                            moreTooltip: 'Manage ${folder.name} folder',
+                          ),
+                          if (expandedFolderIds.contains(folder.id) &&
+                              (!folder.isLocked ||
+                                  activeController.isFolderUnlocked(folder.id)))
+                            for (final topic
+                                in activeController.topicsForFolder(folder.id))
+                              Padding(
+                                padding: const EdgeInsets.only(left: 16),
+                                child: _SidebarNavRow(
+                                  key: attachPrimaryKeys
+                                      ? Key('topic-${topic.id}')
+                                      : null,
+                                  palette: palette,
+                                  collapsed: false,
+                                  icon: Icons.tag,
+                                  selectedIcon: Icons.tag,
+                                  label: topic.name,
+                                  selected:
+                                      (inInbox || inTodo) &&
+                                      activeController.folderId == folder.id &&
+                                      activeController.topicId == topic.id,
+                                  onTap: () => onSelectTopicInFolder(
+                                    folder.id,
+                                    topic.id,
+                                  ),
+                                  onMoreTap: () => onCollectionActions(topic),
+                                  moreTooltip: 'Manage ${topic.name} topic',
+                                ),
                               ),
-                            ),
-                      ],
-                      if (activeController.supportsCollections &&
+                        ],
+                      if (foldersExpanded &&
+                          activeController.supportsCollections &&
                           !activeController.folders.any(
                             (f) =>
                                 f.id == LocalItemRepository.smartTagsFolderId,
@@ -1421,36 +1475,60 @@ class _PactSidebar extends StatelessWidget {
                       padding: const EdgeInsets.symmetric(vertical: 6),
                       child: Divider(height: 1, color: palette.border),
                     ),
-                    if (!collapsed) const _SidebarGroupHeader(title: 'SPACES'),
-                    _SidebarNavRow(
-                      key: attachPrimaryKeys
-                          ? const Key('sidebar-section-todo')
-                          : null,
-                      palette: palette,
-                      collapsed: collapsed,
-                      icon: PactSection.todo.icon,
-                      selectedIcon: PactSection.todo.selectedIcon,
-                      label: PactSection.todo.label,
-                      count:
-                          (inTodo
-                                  ? todoController.todoCount
-                                  : inboxController.todoCount) >
-                              0
-                          ? '${inTodo ? todoController.todoCount : inboxController.todoCount}'
-                          : null,
-                      selected: selectedSection == PactSection.todo,
-                      onTap: () => onSelectSection(PactSection.todo),
-                    ),
-                    for (final section in [PactSection.tasks, PactSection.bin])
+                    if (!collapsed)
+                      _SidebarGroupHeader(
+                        key: const Key('sidebar-spaces-header'),
+                        title: 'SPACES',
+                        expanded: spacesExpanded,
+                        onToggle: onToggleSpaces,
+                      )
+                    else
+                      IconButton(
+                        key: const Key('sidebar-spaces-header'),
+                        tooltip: spacesExpanded
+                            ? 'Collapse Spaces'
+                            : 'Expand Spaces',
+                        onPressed: onToggleSpaces,
+                        icon: Icon(
+                          spacesExpanded
+                              ? Icons.expand_less
+                              : Icons.expand_more,
+                        ),
+                      ),
+                    if (spacesExpanded) ...[
                       _SidebarNavRow(
+                        key: attachPrimaryKeys
+                            ? const Key('sidebar-section-todo')
+                            : null,
                         palette: palette,
                         collapsed: collapsed,
-                        icon: section.icon,
-                        selectedIcon: section.selectedIcon,
-                        label: section.label,
-                        selected: selectedSection == section,
-                        onTap: () => onSelectSection(section),
+                        icon: PactSection.todo.icon,
+                        selectedIcon: PactSection.todo.selectedIcon,
+                        label: PactSection.todo.label,
+                        count:
+                            (inTodo
+                                    ? todoController.todoCount
+                                    : inboxController.todoCount) >
+                                0
+                            ? '${inTodo ? todoController.todoCount : inboxController.todoCount}'
+                            : null,
+                        selected: selectedSection == PactSection.todo,
+                        onTap: () => onSelectSection(PactSection.todo),
                       ),
+                      for (final section in [
+                        PactSection.tasks,
+                        PactSection.bin,
+                      ])
+                        _SidebarNavRow(
+                          palette: palette,
+                          collapsed: collapsed,
+                          icon: section.icon,
+                          selectedIcon: section.selectedIcon,
+                          label: section.label,
+                          selected: selectedSection == section,
+                          onTap: () => onSelectSection(section),
+                        ),
+                    ],
                   ],
                 ),
               ),
@@ -1634,13 +1712,18 @@ class _PactSidebar extends StatelessWidget {
 
 class _SidebarGroupHeader extends StatelessWidget {
   const _SidebarGroupHeader({
+    super.key,
     required this.title,
+    this.expanded,
+    this.onToggle,
     this.trailingKey,
     this.trailingTooltip,
     this.onTrailingTap,
   });
 
   final String title;
+  final bool? expanded;
+  final VoidCallback? onToggle;
   final Key? trailingKey;
   final String? trailingTooltip;
   final VoidCallback? onTrailingTap;
@@ -1652,16 +1735,52 @@ class _SidebarGroupHeader extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(10, 10, 4, 4),
       child: Row(
         children: [
-          Text(
-            title,
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 1.0,
-              color: palette.mutedText,
+          if (onToggle == null)
+            Text(
+              title,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 1.0,
+                color: palette.mutedText,
+              ),
+            )
+          else
+            Expanded(
+              child: Semantics(
+                button: true,
+                expanded: expanded,
+                label: '$title, ${expanded == true ? 'expanded' : 'collapsed'}',
+                child: InkWell(
+                  onTap: onToggle,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 13),
+                    child: Row(
+                      children: [
+                        Icon(
+                          expanded == true
+                              ? Icons.expand_more
+                              : Icons.chevron_right,
+                          size: 18,
+                          color: palette.mutedText,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          title,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: 1.0,
+                            color: palette.mutedText,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
             ),
-          ),
-          const Spacer(),
+          if (onToggle == null) const Spacer(),
           if (onTrailingTap != null)
             IconButton(
               key: trailingKey,
@@ -1696,6 +1815,9 @@ class _SidebarNavRow extends StatelessWidget {
     this.moreKey,
     this.onMoreTap,
     this.moreTooltip,
+    this.expanded,
+    this.expandKey,
+    this.onExpandTap,
   });
 
   final PactThemePalette palette;
@@ -1713,6 +1835,9 @@ class _SidebarNavRow extends StatelessWidget {
   final Key? moreKey;
   final VoidCallback? onMoreTap;
   final String? moreTooltip;
+  final bool? expanded;
+  final Key? expandKey;
+  final VoidCallback? onExpandTap;
 
   @override
   Widget build(BuildContext context) {
@@ -1780,6 +1905,27 @@ class _SidebarNavRow extends StatelessWidget {
                     ),
                   ),
                 ],
+                if (onExpandTap != null)
+                  IconButton(
+                    key: expandKey,
+                    tooltip: expanded == true
+                        ? 'Hide topics in $label'
+                        : 'Show topics in $label',
+                    visualDensity: VisualDensity.compact,
+                    constraints: const BoxConstraints(
+                      minWidth: 28,
+                      minHeight: 28,
+                    ),
+                    padding: EdgeInsets.zero,
+                    onPressed: onExpandTap,
+                    icon: Icon(
+                      expanded == true
+                          ? Icons.expand_less
+                          : Icons.chevron_right,
+                      size: 18,
+                      color: palette.mutedText,
+                    ),
+                  ),
                 if (onAddTap != null) ...[
                   const SizedBox(width: 2),
                   IconButton(

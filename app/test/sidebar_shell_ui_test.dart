@@ -238,9 +238,35 @@ void main() {
       await tester.tap(find.byKey(const Key('mobile-drawer-btn')));
       await tester.pumpAndSettle();
       expect(find.text('Pinned'), findsOneWidget);
+      expect(find.text('Recycle Bin'), findsNothing);
+      await tester.tap(find.byKey(const Key('sidebar-spaces-header')));
+      await tester.pumpAndSettle();
       expect(find.text('Recycle Bin'), findsOneWidget);
     },
   );
+
+  testWidgets('Folders and Spaces start closed and toggle independently', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      PactApp(
+        openRepository: () async => _TestMemoryStore(),
+        appearanceStore: _MemoryAppearance(),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('sidebar-section-todo')), findsNothing);
+    await tester.tap(find.byKey(const Key('sidebar-spaces-header')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('sidebar-section-todo')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('sidebar-spaces-header')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('sidebar-section-todo')), findsNothing);
+  });
 
   testWidgets(
     'All PACT themes apply palette colors cleanly to Shell and Cards',

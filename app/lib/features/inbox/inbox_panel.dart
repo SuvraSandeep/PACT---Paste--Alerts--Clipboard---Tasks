@@ -16,10 +16,123 @@ import 'txt_file_service.dart';
 import '../../settings/appearance_settings.dart';
 import '../../sync/web_relay_client.dart';
 import 'sample_workspace.dart';
+import 'document_capture_service.dart';
 
 enum _NoteCategory { all, pinned, photos, code }
 
 enum _DetectedNoteType { conflict, code, checklist, text }
+
+enum _CaptureAction { photo, text, both }
+
+class _CaptureDecision {
+  const _CaptureDecision(this.action, this.text);
+  final _CaptureAction action;
+  final String text;
+}
+
+class _CapturePreviewSheet extends StatefulWidget {
+  const _CapturePreviewSheet({
+    required this.image,
+    required this.scanned,
+    required this.recognizedText,
+    required this.ocrError,
+  });
+
+  final File image;
+  final bool scanned;
+  final String recognizedText;
+  final String? ocrError;
+
+  @override
+  State<_CapturePreviewSheet> createState() => _CapturePreviewSheetState();
+}
+
+class _CapturePreviewSheetState extends State<_CapturePreviewSheet> {
+  late final TextEditingController _text;
+
+  @override
+  void initState() {
+    super.initState();
+    _text = TextEditingController(text: widget.recognizedText);
+  }
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  void _save(_CaptureAction action) {
+    Navigator.pop(context, _CaptureDecision(action, _text.text));
+  }
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    child: Padding(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        12,
+        16,
+        MediaQuery.viewInsetsOf(context).bottom + 16,
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              widget.scanned ? 'Clean scan' : 'New photo',
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            const SizedBox(height: 8),
+            SizedBox(
+              height: 170,
+              child: Image.file(widget.image, fit: BoxFit.contain),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              widget.ocrError ??
+                  (widget.recognizedText.isEmpty
+                      ? 'No readable Latin text found. Keep the photo or try better lighting.'
+                      : 'Possible document text found. Check and edit before saving; line breaks may need correction.'),
+            ),
+            if (widget.recognizedText.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              TextField(
+                controller: _text,
+                maxLines: 7,
+                minLines: 3,
+                decoration: const InputDecoration(
+                  labelText: 'Extracted text (editable)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            FilledButton(
+              onPressed: () => _save(_CaptureAction.photo),
+              child: const Text('Save photo'),
+            ),
+            if (widget.recognizedText.isNotEmpty) ...[
+              OutlinedButton(
+                onPressed: () => _save(_CaptureAction.both),
+                child: const Text('Save photo and text'),
+              ),
+              TextButton(
+                onPressed: () => _save(_CaptureAction.text),
+                child: const Text('Save text only'),
+              ),
+            ],
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Discard'),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
 
 class InboxPanel extends StatefulWidget {
   const InboxPanel({
@@ -70,6 +183,7 @@ class _InboxPanelState extends State<InboxPanel> {
   bool _loading = true;
   bool _grid = false;
   bool _pasting = false;
+  bool _capturing = false;
   bool _showStarterGuide = true;
   _NoteCategory _category = _NoteCategory.all;
   String? _error;
@@ -602,6 +716,111 @@ class _InboxPanelState extends State<InboxPanel> {
       if (mounted) setState(() => _error = error.message.toString());
     } catch (error) {
       if (mounted) setState(() => _error = 'Could not import photo: $error');
+    }
+  }
+
+  Future<void> _captureImage() async {
+    if (_capturing || !Platform.isAndroid) return;
+    if (_isCurrentFolderLocked) {
+      final target = _activeFolderRecord;
+      if (target != null) await _unlockFolderInteractive(target);
+      return;
+    }
+    final repository = _repository;
+    if (repository is! LocalItemRepository) return;
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (context) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.camera_alt_outlined),
+              title: const Text('Take photo'),
+              subtitle: const Text('Keep the original camera image'),
+              onTap: () => Navigator.pop(context, 'photo'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.document_scanner_outlined),
+              title: const Text('Scan a document'),
+              subtitle: const Text(
+                'Detect edges, crop and improve readability',
+              ),
+              onTap: () => Navigator.pop(context, 'scan'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !mounted) return;
+    setState(() => _capturing = true);
+    var photoSaved = false;
+    try {
+      const capture = DocumentCaptureService();
+      final image = choice == 'scan'
+          ? await capture.scanDocument()
+          : await capture.takePhoto();
+      if (image == null || !mounted) return;
+      String recognizedText = '';
+      String? ocrError;
+      try {
+        recognizedText = await capture.readText(image);
+      } catch (_) {
+        ocrError =
+            'Text detection was unavailable. You can still save the photo.';
+      }
+      if (!mounted) return;
+      final decision = await showModalBottomSheet<_CaptureDecision>(
+        context: context,
+        isScrollControlled: true,
+        builder: (context) => _CapturePreviewSheet(
+          image: image,
+          scanned: choice == 'scan',
+          recognizedText: recognizedText,
+          ocrError: ocrError,
+        ),
+      );
+      if (decision == null || !mounted) return;
+      final editedText = decision.text.trim();
+      final folderId = _folderFilter ?? LocalItemRepository.inboxFolderId;
+      final topicIds = _topicFilter == null ? <String>[] : [_topicFilter!];
+      if (decision.action == _CaptureAction.photo ||
+          decision.action == _CaptureAction.both) {
+        await repository.importPhoto(
+          choice == 'scan' ? 'Document scan.jpg' : 'Camera photo.jpg',
+          image.openRead(),
+          folderId: folderId,
+          topicIds: topicIds,
+        );
+        photoSaved = true;
+      }
+      if ((decision.action == _CaptureAction.text ||
+              decision.action == _CaptureAction.both) &&
+          editedText.isNotEmpty) {
+        await repository.createTextInFolder(
+          editedText,
+          folderId,
+          topicIds: topicIds,
+        );
+      }
+      if (!mounted) return;
+      await _reload();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Saved here. Tap Sync to send it to your own device.'),
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => _error = photoSaved
+              ? 'Photo was saved, but text could not be saved. Check Photos before trying again.'
+              : 'Camera or document scan did not finish. No new item was saved. Try Take photo or Open files.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _capturing = false);
     }
   }
 
@@ -2749,6 +2968,18 @@ class _InboxPanelState extends State<InboxPanel> {
                         avatar: const Icon(Icons.file_open_outlined, size: 17),
                         label: const Text('Open files'),
                       ),
+                      if (Platform.isAndroid && !widget.todoMode)
+                        ActionChip(
+                          key: const Key('capture-image'),
+                          onPressed: _repository == null || _capturing
+                              ? null
+                              : _captureImage,
+                          avatar: const Icon(
+                            Icons.camera_alt_outlined,
+                            size: 17,
+                          ),
+                          label: Text(_capturing ? 'Checking…' : 'Camera'),
+                        ),
                     ],
                   ),
                   const SizedBox(height: 12),

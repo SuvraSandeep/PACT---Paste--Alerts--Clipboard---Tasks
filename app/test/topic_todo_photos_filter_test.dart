@@ -278,6 +278,8 @@ void main() {
 
           // 3. Dedicated To-Do section: completely separate from Notes, Folder->Topic hierarchy,
           //    and ANY plain line can be marked done!
+          await tester.tap(find.byKey(const Key('sidebar-spaces-header')));
+          await _pumpFrames(tester);
           await tester.ensureVisible(
             find.byKey(const Key('sidebar-section-todo')),
           );
