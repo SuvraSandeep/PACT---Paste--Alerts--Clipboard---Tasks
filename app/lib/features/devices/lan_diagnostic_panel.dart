@@ -686,6 +686,9 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
       _scrollController.jumpTo(0);
     }
     await _loadAddresses();
+    if (mounted && _stage == _DevicesStage.join) {
+      unawaited(_findNearbyDevices());
+    }
   }
 
   Future<void> _findNearbyDevices() async {
@@ -750,7 +753,7 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
         setState(() {
           _foundDevices = found;
           _message = found.isEmpty
-              ? 'No nearby PACT devices responded on $networkLabel. Make sure the other device has Show pairing code open on the same Wi-Fi or hotspot (some guest Wi-Fi networks isolate devices). Try another network or enter its pairing code/IP below.'
+              ? 'No PACT device found on $networkLabel. Keep Show code open on the other device and check both use the same Wi-Fi or hotspot. Guest Wi-Fi may block devices from seeing each other. Try again or use Connection help below.'
               : 'Found ${found.length} PACT ${found.length == 1 ? 'device' : 'devices'}. Choose the matching device to view the 12-digit code.';
         });
       }
@@ -810,8 +813,10 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
   }
 
   Future<void> _pairFromInviteText() async {
+    _scanGeneration++;
     setState(() {
       _busy = true;
+      _scanning = false;
       _message = null;
     });
     try {
@@ -1894,7 +1899,7 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  'Local Mesh Sync Hub',
+                  'Connection status',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.titleSmall?.copyWith(
@@ -2067,7 +2072,7 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
                   child: Text(
                     _pairingRelationship == PeerRelationship.person
                         ? 'Invite a person'
-                        : 'Show pairing code',
+                        : 'Step 1 · Show this on your other device',
                     style: theme.textTheme.titleLarge?.copyWith(
                       fontWeight: FontWeight.w800,
                     ),
@@ -2099,7 +2104,7 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
             Text(
               _pairingRelationship == PeerRelationship.person
                   ? 'Keep PACT open here. Ask the other person to open Devices, choose Join person invitation, and compare the safety code with you.'
-                  : 'Keep PACT open here. On the other phone or PC, open Devices and choose Scan / Enter pairing code or Find nearby.',
+                  : 'Leave this screen open. On your other phone or PC, open Devices and tap Find my device. Both must use the same Wi-Fi or hotspot.',
             ),
             const SizedBox(height: 16),
             if (invite != null) ...[
@@ -2124,7 +2129,7 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: SelectableText(
-                    'Short code: ${invite.formattedShortCode}',
+                    'Nearby code: ${invite.formattedShortCode}',
                     style: const TextStyle(
                       fontFamily: 'monospace',
                       fontSize: 15,
@@ -2133,6 +2138,11 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
                     ),
                   ),
                 ),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'This short code helps identify this device during nearby search. The full link below is the paste fallback.',
+                textAlign: TextAlign.center,
               ),
               const SizedBox(height: 14),
               FilledButton.tonalIcon(
@@ -2143,12 +2153,12 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
                   );
                   if (mounted) {
                     setState(
-                      () => _message = 'Copied pairing code. Paste it on the other device under Enter pairing code.',
+                      () => _message = 'Copied full pairing link. Paste it under Optional: paste full pairing link on the other device.',
                     );
                   }
                 },
                 icon: const Icon(Icons.copy),
-                label: const Text('Copy pairing code'),
+                label: const Text('Copy full pairing link'),
               ),
             ],
             if (session != null) ...[
@@ -2224,7 +2234,7 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
               children: [
                 Expanded(
                   child: Text(
-                    'Join my nearby device',
+                    'Step 2 · Find your other device',
                     style: theme.textTheme.titleLarge?.copyWith(
                       fontWeight: FontWeight.w800,
                     ),
@@ -2244,7 +2254,7 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
             ),
             const SizedBox(height: 6),
             const Text(
-              'Make sure the other phone has Show pairing code open on the same Wi-Fi or hotspot.',
+              'Leave Show code open on your other device. We search the same Wi-Fi or hotspot automatically. Choose its name, enter its short code, then compare the 12-digit safety code on both screens.',
             ),
             const SizedBox(height: 14),
             if (_networks.isEmpty) ...[
@@ -2292,14 +2302,14 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
                   key: const Key('devices-scan-nearby-btn'),
                   onPressed: _scanning ? null : _findNearbyDevices,
                   icon: const Icon(Icons.wifi_find),
-                  label: const Text('Find nearby'),
+                  label: const Text('Search again'),
                 ),
                 OutlinedButton.icon(
                   key: const Key('devices-scan-qr-btn'),
                   onPressed: () =>
                       setState(() => _showCameraNotice = !_showCameraNotice),
                   icon: const Icon(Icons.qr_code_scanner),
-                  label: const Text('Scan / Paste code'),
+                  label: const Text('About pairing codes'),
                 ),
               ],
             ),
@@ -2307,7 +2317,7 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
               Padding(
                 padding: const EdgeInsets.only(top: 10),
                 child: Text(
-                  'Camera QR capture is not bundled in this build—paste the pairing code copied from the other phone below, or tap Find nearby.',
+                  'This build does not scan pairing QR codes with its camera. Nearby search is the easy route. If your devices cannot see each other, paste the full pairing link below.',
                   style: theme.textTheme.bodySmall?.copyWith(
                     color: theme.colorScheme.onSurfaceVariant,
                   ),
@@ -2318,7 +2328,7 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
               key: const Key('devices-invite-input'),
               controller: _inviteCodeController,
               decoration: const InputDecoration(
-                labelText: 'Paste pairing code (pact://pair/v1…)',
+                labelText: 'Optional: paste full pairing link',
                 border: OutlineInputBorder(),
               ),
             ),
@@ -2327,7 +2337,7 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
               key: const Key('devices-invite-connect-btn'),
               onPressed: _busy ? null : _pairFromInviteText,
               icon: const Icon(Icons.link),
-              label: const Text('Connect with pairing code'),
+              label: const Text('Use pairing link'),
             ),
             if (_scanning) ...[
               const SizedBox(height: 14),
@@ -3243,7 +3253,7 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Text('PACT Web (Browser Sync)', style: theme.textTheme.titleLarge),
+            Text('Use PACT in a browser', style: theme.textTheme.titleLarge),
             const SizedBox(height: 6),
             const Text(
               'Use on any computer or phone without installing PACT. Open the website below, then enter the 6-character code or paste the QR URL.',
@@ -3468,8 +3478,6 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _buildPactWebCard(theme),
-        const SizedBox(height: 12),
         if (_trustedPeers.isNotEmpty) ...[
           for (final peer in _trustedPeers) ...[
             _buildTrustedCard(theme, peer),
@@ -3484,15 +3492,15 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
               children: [
                 Text(
                   _trustedPeers.isEmpty
-                      ? 'Add my device'
-                      : 'Add another device I own',
+                      ? 'Connect my phone or PC'
+                      : 'Connect another device I own',
                   style: theme.textTheme.titleLarge?.copyWith(
                     fontWeight: FontWeight.w800,
                   ),
                 ),
                 const SizedBox(height: 6),
                 const Text(
-                  'Only pair devices you own here. Pairing allows either device to sync all your text notes. To connect another person, use the separate invitation below.',
+                  'On one device, show a code. On the other, find it and enter that short code. Compare the 12-digit safety code on both, then confirm.',
                 ),
                 const SizedBox(height: 14),
                 Wrap(
@@ -3503,13 +3511,13 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
                       key: const Key('devices-show-pairing-btn'),
                       onPressed: _busy ? null : () => _startInvitation(),
                       icon: const Icon(Icons.qr_code_2),
-                      label: const Text('Show pairing code'),
+                      label: const Text('Show code on this device'),
                     ),
                     OutlinedButton.icon(
                       key: const Key('devices-join-nearby-btn'),
                       onPressed: _busy ? null : () => _openJoinScreen(),
                       icon: const Icon(Icons.qr_code_scanner),
-                      label: const Text('Scan code / Find nearby'),
+                      label: const Text('Find my device'),
                     ),
                   ],
                 ),
@@ -3518,13 +3526,15 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
           ),
         ),
         const SizedBox(height: 12),
+        _buildPactWebCard(theme),
+        const SizedBox(height: 12),
         Card.outlined(
           child: Padding(
             padding: const EdgeInsets.all(18),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Text('People', style: theme.textTheme.titleLarge),
+                Text('Share with a person', style: theme.textTheme.titleLarge),
                 const SizedBox(height: 6),
                 const Text(
                   'A person never receives your full note sync. Compare the safety code on both devices. You choose each note separately.',
@@ -3695,16 +3705,14 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
             const SizedBox(height: 6),
             Text(
               _trustedPeers.isEmpty
-                  ? 'Direct Wi-Fi & hotspot sync · Zero accounts or servers.'
-                  : 'Sync supported text notes manually whenever both PACT apps are open.',
+                  ? 'Connect your own devices on the same Wi-Fi or hotspot.'
+                  : 'Your devices are paired. Tap Sync and verify while both apps are open.',
               style: textTheme.bodyMedium?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 16),
-            _buildRadarHub(context, theme),
-            const SizedBox(height: 18),
             if (!(Platform.isAndroid ||
                 Platform.isWindows ||
                 widget.openNode != null))
@@ -3720,6 +3728,8 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
                 _DevicesStage.invite => _buildInviteScreen(theme),
                 _DevicesStage.join => _buildJoinScreen(theme),
               },
+            const SizedBox(height: 18),
+            _buildRadarHub(context, theme),
             if (_message != null) ...[
               const SizedBox(height: 14),
               Card.outlined(

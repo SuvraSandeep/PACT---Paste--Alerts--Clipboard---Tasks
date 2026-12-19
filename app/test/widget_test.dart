@@ -359,6 +359,8 @@ void main() {
         PactApp(openRepository: () async => _MemoryStore()),
       );
       await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byIcon(Icons.delete_outline).first);
+      await tester.pump();
       await tester.tap(find.byIcon(Icons.delete_outline).first);
       await tester.pumpAndSettle();
       expect(find.text('Recycle Bin'), findsWidgets);
@@ -471,6 +473,13 @@ void main() {
     final originalState = tester.state(devices);
     await tester.tap(find.byIcon(Icons.devices_outlined));
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('devices-radar-hub')),
+      240,
+      scrollable: find
+          .descendant(of: devices, matching: find.byType(Scrollable))
+          .first,
+    );
     expect(find.byKey(const Key('devices-radar-hub')), findsOneWidget);
     await tester.tap(find.byIcon(Icons.inbox_outlined));
     await tester.pumpAndSettle();

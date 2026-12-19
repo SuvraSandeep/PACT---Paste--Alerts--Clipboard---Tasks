@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/pact_app.dart';
 import '../devices/lan_diagnostic_panel.dart';
+import '../help/pact_help_panel.dart';
 import '../inbox/folder_lock_service.dart';
 import '../inbox/inbox_controller.dart';
 import '../inbox/inbox_panel.dart';
@@ -31,7 +32,7 @@ typedef _NavSnapshot = ({
   String? topicId,
 });
 
-enum PactSection { inbox, todo, tasks, bin, devices, settings }
+enum PactSection { inbox, todo, tasks, bin, devices, settings, help }
 
 extension _PactSectionMeta on PactSection {
   String get label => switch (this) {
@@ -41,6 +42,7 @@ extension _PactSectionMeta on PactSection {
     PactSection.bin => 'Recycle Bin',
     PactSection.devices => 'Devices & Web Sync',
     PactSection.settings => 'Settings',
+    PactSection.help => 'Help',
   };
 
   IconData get icon => switch (this) {
@@ -50,6 +52,7 @@ extension _PactSectionMeta on PactSection {
     PactSection.bin => Icons.delete_outline,
     PactSection.devices => Icons.devices_outlined,
     PactSection.settings => Icons.settings_outlined,
+    PactSection.help => Icons.help_outline,
   };
 
   IconData get selectedIcon => switch (this) {
@@ -59,6 +62,7 @@ extension _PactSectionMeta on PactSection {
     PactSection.bin => Icons.delete,
     PactSection.devices => Icons.devices,
     PactSection.settings => Icons.settings,
+    PactSection.help => Icons.help,
   };
 }
 
@@ -71,6 +75,7 @@ class PactShell extends StatefulWidget {
     this.incomingTextFiles,
     this.incomingWebLinks,
     this.folderLock,
+    this.enableFirstRunTour = false,
   });
 
   final Future<ItemStore> Function()? openRepository;
@@ -79,6 +84,7 @@ class PactShell extends StatefulWidget {
   final IncomingTextFiles? incomingTextFiles;
   final IncomingWebLinks? incomingWebLinks;
   final FolderLockService? folderLock;
+  final bool enableFirstRunTour;
 
   @override
   State<PactShell> createState() => _PactShellState();
@@ -105,12 +111,19 @@ class _PactShellState extends State<PactShell> with WidgetsBindingObserver {
   bool _openingWebLink = false;
   bool _webLinkArrivedWhileOpening = false;
   bool _showingProposalDialog = false;
+  bool _tourOpening = false;
+  bool _firstRunPrompted = false;
+  PactGuideTopic? _helpInitialTopic;
   int _inboxRevision = 0;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    widget.appearance.addListener(_maybeShowFirstRunTour);
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _maybeShowFirstRunTour(),
+    );
     _wireWebSyncCallbacks();
     WebSyncController.instance.addListener(_onWebSyncChanged);
     _incomingTextFiles =
@@ -852,6 +865,7 @@ class _PactShellState extends State<PactShell> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    widget.appearance.removeListener(_maybeShowFirstRunTour);
     final web = WebSyncController.instance;
     web.removeListener(_onWebSyncChanged);
     web.onRefreshRequested = null;
@@ -872,6 +886,67 @@ class _PactShellState extends State<PactShell> with WidgetsBindingObserver {
       unawaited(pending.then((store) => store.close()).catchError((_) {}));
     }
     super.dispose();
+  }
+
+  void _maybeShowFirstRunTour() {
+    if (!mounted ||
+        !widget.enableFirstRunTour ||
+        !widget.appearance.loaded ||
+        widget.appearance.settings.tourSeen ||
+        _firstRunPrompted) {
+      return;
+    }
+    _firstRunPrompted = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_openTour(firstRun: true));
+    });
+  }
+
+  Future<void> _openTour({PactGuideTopic? topic, bool firstRun = false}) async {
+    if (!mounted || _tourOpening) return;
+    _tourOpening = true;
+    try {
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => PactTourDialog(startAt: topic),
+      );
+      if (firstRun) {
+        try {
+          await widget.appearance.markTourSeen();
+        } catch (_) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Could not save tour progress. Help can replay it anytime.',
+                ),
+              ),
+            );
+          }
+        }
+      }
+    } finally {
+      _tourOpening = false;
+    }
+  }
+
+  PactGuideTopic get _currentHelpTopic => switch (selectedSection) {
+    PactSection.inbox => switch (_inboxController.view) {
+      InboxFilterView.photos => PactGuideTopic.photos,
+      InboxFilterView.peer => PactGuideTopic.devices,
+      _ => PactGuideTopic.notes,
+    },
+    PactSection.todo => PactGuideTopic.todo,
+    PactSection.tasks => PactGuideTopic.tasks,
+    PactSection.bin => PactGuideTopic.bin,
+    PactSection.devices => PactGuideTopic.devices,
+    PactSection.settings || PactSection.help => PactGuideTopic.settings,
+  };
+
+  void _openContextHelp() {
+    _helpInitialTopic = _currentHelpTopic;
+    _selectSection(PactSection.help);
   }
 
   @override
@@ -924,6 +999,11 @@ class _PactShellState extends State<PactShell> with WidgetsBindingObserver {
                 openBin: () => _selectSection(PactSection.bin),
                 loadSampleWorkspace: _loadSampleWorkspace,
               ),
+              PactSection.help => PactHelpPanel(
+                key: ValueKey(_helpInitialTopic),
+                initialTopic: _helpInitialTopic,
+                onStartTour: (topic) => unawaited(_openTour(topic: topic)),
+              ),
             },
           ],
         );
@@ -974,7 +1054,10 @@ class _PactShellState extends State<PactShell> with WidgetsBindingObserver {
               onSelectInboxView: _selectInboxView,
               onSelectFolder: _selectInboxFolder,
               onSelectTopicInFolder: _selectInboxTopicInFolder,
-              onSelectSection: _selectSection,
+              onSelectSection: (section) {
+                if (section == PactSection.help) _helpInitialTopic = null;
+                _selectSection(section);
+              },
             );
 
             final mainWorkspace = Column(
@@ -990,6 +1073,7 @@ class _PactShellState extends State<PactShell> with WidgetsBindingObserver {
                   liveWebCount: WebSyncController.instance.sessions.length,
                   onOpenDrawer: () => _scaffoldKey.currentState?.openDrawer(),
                   onOpenDevices: () => _selectSection(PactSection.devices),
+                  onOpenHelp: _openContextHelp,
                   onSearchChanged: (value) =>
                       activeCtrl.setSearchQuery(value.trim()),
                 ),
@@ -1397,6 +1481,17 @@ class _PactSidebar extends StatelessWidget {
                       selected: selectedSection == PactSection.settings,
                       onTap: () => onSelectSection(PactSection.settings),
                     ),
+                    const SizedBox(height: 2),
+                    _SidebarNavRow(
+                      key: const Key('sidebar-section-help'),
+                      palette: palette,
+                      collapsed: collapsed,
+                      icon: PactSection.help.icon,
+                      selectedIcon: PactSection.help.selectedIcon,
+                      label: PactSection.help.label,
+                      selected: selectedSection == PactSection.help,
+                      onTap: () => onSelectSection(PactSection.help),
+                    ),
                   ],
                 ),
               ),
@@ -1745,6 +1840,7 @@ class _SlimTopBar extends StatelessWidget {
     required this.liveWebCount,
     required this.onOpenDrawer,
     required this.onOpenDevices,
+    required this.onOpenHelp,
     required this.onSearchChanged,
   });
 
@@ -1758,6 +1854,7 @@ class _SlimTopBar extends StatelessWidget {
   final int liveWebCount;
   final VoidCallback onOpenDrawer;
   final VoidCallback onOpenDevices;
+  final VoidCallback onOpenHelp;
   final ValueChanged<String> onSearchChanged;
 
   @override
@@ -1857,6 +1954,13 @@ class _SlimTopBar extends StatelessWidget {
                     tooltip: 'Active PACT Web session — tap to manage',
                     onPressed: onOpenDevices,
                   ),
+                ),
+              if (selectedSection != PactSection.help)
+                IconButton(
+                  key: const Key('section-help-button'),
+                  tooltip: 'Help with ${selectedSection.label}',
+                  onPressed: onOpenHelp,
+                  icon: const Icon(Icons.help_outline, size: 20),
                 ),
               if (showNotesTools && wide) ...[
                 const SizedBox(width: 8),

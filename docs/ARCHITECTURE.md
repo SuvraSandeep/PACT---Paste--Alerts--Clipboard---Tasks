@@ -1,6 +1,6 @@
 # Architecture
 
-PACT v15.5 uses Flutter on Android and Windows. SQLite stores local records and app-private files hold photo bytes. A local change journal supports explicit paired-device transfer and verification. Recovery copies in the 30-day Bin stay on the deleting device.
+PACT v15.6 uses Flutter on Android and Windows. SQLite stores local records and app-private files hold photo bytes. A local change journal supports explicit paired-device transfer and verification. Recovery copies in the 30-day Bin stay on the deleting device.
 
 ```mermaid
 flowchart LR
@@ -11,7 +11,9 @@ flowchart LR
   C <-->|Session relay| B[PACT Web browser]
 ```
 
-For device pairing, the user compares the code and approves. Direct IP is available if discovery fails. Local sync is explicit and depends on network reachability. Conflicting edits should be preserved for review; the device test of this behavior remains pending for v15.5.
+For device pairing, Find my device starts nearby search. The user selects a discovered device, enters its short code, compares the separate 12-digit safety code and confirms on both devices. A full pairing link or direct IP is available if discovery fails. Camera scanning of a device-pairing QR is not implemented. Local sync is explicit and depends on network reachability. Conflicting edits should be preserved for review; the device test of this behavior remains pending for v15.6.
+
+First-run tour completion is stored in the device's appearance settings. Help and tour replay run locally and do not grant sync or browser access.
 
 PACT Web uses a short-lived QR/code request, a safety-code comparison and an owner-selected access mode/scope. Its Worker is deployed. Physical phone/browser approval, review decisions, reconnect and revoke still require acceptance. The browser path has cloud infrastructure; the local Wi-Fi path does not require it.
 

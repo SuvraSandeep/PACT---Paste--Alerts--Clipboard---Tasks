@@ -332,6 +332,7 @@ class _PactAppState extends State<PactApp> {
         themeMode: mode,
         home: PactShell(
           openRepository: widget.openRepository,
+          enableFirstRunTour: widget.openRepository == null,
           appearance: appearance,
           txtFiles: widget.txtFiles,
           incomingTextFiles: widget.incomingTextFiles,

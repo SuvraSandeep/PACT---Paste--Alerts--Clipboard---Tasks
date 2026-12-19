@@ -411,7 +411,7 @@ void main() {
           );
           expect(find.text('Paired · Offline'), findsOneWidget);
           expect(
-            find.textContaining('Only pair devices you own'),
+            find.textContaining('On one device, show a code'),
             findsOneWidget,
           );
           expect(

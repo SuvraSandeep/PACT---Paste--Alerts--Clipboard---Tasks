@@ -2,6 +2,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:pact/app/pact_app.dart';
 import 'package:pact/data/local_item_repository.dart';
+import 'package:pact/features/shell/pact_shell.dart';
 import 'package:pact/settings/appearance_settings.dart';
 
 class _TestMemoryStore implements ItemStore {
@@ -83,6 +84,71 @@ class _MemoryAppearance implements AppearanceStore {
 }
 
 void main() {
+  testWidgets(
+    'first-run tour is shown once, can be skipped, and stays dismissed',
+    (tester) async {
+      final store = _MemoryAppearance();
+      final firstAppearance = AppearanceController(store);
+      await firstAppearance.load();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PactShell(
+            openRepository: () async => _TestMemoryStore(),
+            appearance: firstAppearance,
+            enableFirstRunTour: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('pact-first-run-tour')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('tour-skip')));
+      await tester.pumpAndSettle();
+      expect(store.value.tourSeen, isTrue);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      firstAppearance.dispose();
+      final nextAppearance = AppearanceController(store);
+      await nextAppearance.load();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: PactShell(
+            openRepository: () async => _TestMemoryStore(),
+            appearance: nextAppearance,
+            enableFirstRunTour: true,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('pact-first-run-tour')), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      nextAppearance.dispose();
+    },
+  );
+
+  testWidgets(
+    'context help opens the current section and Help follows Settings',
+    (tester) async {
+      tester.view.physicalSize = const Size(1100, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        PactApp(
+          openRepository: () async => _TestMemoryStore(),
+          appearanceStore: _MemoryAppearance(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('section-help-button')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('pact-help-panel')), findsOneWidget);
+      expect(find.textContaining('Your thoughts get a home'), findsOneWidget);
+      expect(find.byKey(const Key('sidebar-section-help')), findsOneWidget);
+      expect(find.byKey(const Key('help-replay-tour')), findsOneWidget);
+    },
+  );
+
   testWidgets('Photos sidebar shows only photos and Notes restores notes', (
     tester,
   ) async {

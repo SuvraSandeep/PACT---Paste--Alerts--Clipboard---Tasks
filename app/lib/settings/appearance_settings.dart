@@ -15,6 +15,7 @@ class AppearanceSettings {
     this.isMonospace = true,
     this.wordWrap = true,
     this.showLineNumbers = true,
+    this.tourSeen = false,
   });
 
   final PactTheme theme;
@@ -22,6 +23,7 @@ class AppearanceSettings {
   final bool isMonospace;
   final bool wordWrap;
   final bool showLineNumbers;
+  final bool tourSeen;
 
   AppearanceSettings copyWith({
     PactTheme? theme,
@@ -29,12 +31,14 @@ class AppearanceSettings {
     bool? isMonospace,
     bool? wordWrap,
     bool? showLineNumbers,
+    bool? tourSeen,
   }) => AppearanceSettings(
     theme: theme ?? this.theme,
     alignment: alignment ?? this.alignment,
     isMonospace: isMonospace ?? this.isMonospace,
     wordWrap: wordWrap ?? this.wordWrap,
     showLineNumbers: showLineNumbers ?? this.showLineNumbers,
+    tourSeen: tourSeen ?? this.tourSeen,
   );
 
   Map<String, String> toJson() => {
@@ -43,6 +47,7 @@ class AppearanceSettings {
     'isMonospace': isMonospace.toString(),
     'wordWrap': wordWrap.toString(),
     'showLineNumbers': showLineNumbers.toString(),
+    'tourSeen': tourSeen.toString(),
   };
 
   factory AppearanceSettings.fromJson(Map<String, dynamic> json) =>
@@ -58,6 +63,7 @@ class AppearanceSettings {
         isMonospace: json['isMonospace'] != 'false',
         wordWrap: json['wordWrap'] != 'false',
         showLineNumbers: json['showLineNumbers'] != 'false',
+        tourSeen: json['tourSeen'] == 'true',
       );
 }
 
@@ -115,6 +121,7 @@ class AppearanceController extends ChangeNotifier {
   final AppearanceStore store;
   AppearanceSettings settings = const AppearanceSettings();
   String? error;
+  bool loaded = false;
   Future<void> _pending = Future<void>.value();
   bool _disposed = false;
 
@@ -126,6 +133,7 @@ class AppearanceController extends ChangeNotifier {
       } catch (_) {
         error = 'Could not load appearance settings. Defaults are in use.';
       }
+      loaded = true;
       if (!_disposed) notifyListeners();
     }();
     _pending = task;
@@ -142,6 +150,8 @@ class AppearanceController extends ChangeNotifier {
       _enqueue((current) => current.copyWith(wordWrap: value));
   Future<void> setShowLineNumbers(bool value) =>
       _enqueue((current) => current.copyWith(showLineNumbers: value));
+  Future<void> markTourSeen() =>
+      _enqueue((current) => current.copyWith(tourSeen: true));
 
   Future<void> _enqueue(
     AppearanceSettings Function(AppearanceSettings) change,
