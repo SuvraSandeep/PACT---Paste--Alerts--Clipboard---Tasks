@@ -6,7 +6,7 @@ Public experimental prerelease with a signed Android APK, unsigned Windows ZIP a
 
 - Moved own-device pairing to the top of Devices and started nearby search from **Find my device**. Pairing still requires the short code and two-sided 12-digit safety confirmation; full-link and manual-address fallbacks remain.
 - Added a skippable first-run tour and Help after Settings, with section guides and replayable lessons.
-- Local Flutter analysis, focused UI tests, signed Android build and Windows release build passed. The full Ubuntu suite had intermittent loopback sync failures that passed on focused rerun; physical update, pairing and Help acceptance remain pending.
+- Public PR CI passed Android, Windows and Web jobs. Local Flutter analysis, focused UI tests, signed Android build and Windows release build passed. The local full Ubuntu suite had intermittent loopback sync failures that passed on focused rerun; physical update, pairing and Help acceptance remain pending.
 
 See [release status](docs/STATUS.md) and [testing](docs/TESTING.md).
 

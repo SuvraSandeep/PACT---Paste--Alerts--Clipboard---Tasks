@@ -7,7 +7,7 @@
 ## Verified
 
 - The v15.6 Android release APK has package `io.github.suvrasandeep.pact`, version `15.6.0+37`, and the established signing certificate. The Windows ZIP is unsigned. Both private release assets were SHA-256 verified before public publication.
-- Local Flutter analysis and 23 focused UI tests passed. The Android and Windows release builds passed. Two network integration cases failed intermittently in the 122-case Ubuntu full run and passed together on focused rerun; a full-suite pass is not claimed for v15.6.
+- Public PR CI passed its Android analysis/test/debug-build, Windows build and Web jobs. Local Flutter analysis and 23 focused UI tests passed. The signed Android and Windows release builds passed. Two network integration cases failed intermittently in the 122-case local Ubuntu full run and passed together on focused rerun; local network reliability remains open despite the hosted pass.
 - The Worker at [PACT Web](https://pact-web-preview.suvra-stg.workers.dev) is deployed and served the tested HTML, JavaScript, Android association file and health endpoint. Deployment does not prove phone/browser pairing.
 
 ## Still to verify on physical devices

@@ -2,7 +2,7 @@
 
 PACT is a local-first Android and Windows capture app for notes, photos and To-Do lists. It stores data on the device and supports explicit sync between paired devices on reachable Wi-Fi or a hotspot. A separate PACT Web preview is available for browser sessions.
 
-**Current public candidate: [v15.6.0-preview.1](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v15.6.0-preview.1).** This is an experimental prerelease with simpler device pairing, a first-run tour and section-by-section Help. Local builds passed; full-suite loopback sync tests were intermittent, and physical Android update, cross-device sync and browser permission flows have not been accepted on devices for this version. [Status and known limits](docs/STATUS.md).
+**Current public candidate: [v15.6.0-preview.1](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v15.6.0-preview.1).** This is an experimental prerelease with simpler device pairing, a first-run tour and section-by-section Help. Public CI passed Android, Windows and Web jobs; local loopback sync tests were intermittent, and physical Android update, cross-device sync and browser permission flows have not been accepted on devices for this version. [Status and known limits](docs/STATUS.md).
 
 ## Get started
 

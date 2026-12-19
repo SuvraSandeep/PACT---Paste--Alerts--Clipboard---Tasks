@@ -1,6 +1,6 @@
 # Testing and known limits
 
-The v15.6 candidate passed local Flutter analysis, 23 focused UI tests and Android/Windows release builds. In the 122-case Ubuntu full run, two existing loopback sync cases failed intermittently; the affected files passed 9/9 on focused rerun. The full suite is not marked green. The live Cloudflare Worker was unchanged from v15.5 and previously passed HTTPS reachability checks. Private hosted Actions were blocked before runner allocation by the account's compute allowance; that is not a compilation result.
+The v15.6 candidate passed all three public PR CI jobs: Android analysis/full tests/debug build, Windows build and Web tests/Worker checks. It also passed local Flutter analysis, 23 focused UI tests and signed Android/Windows release builds. In one 122-case local Ubuntu full run, two existing loopback sync cases failed intermittently; the affected files passed 9/9 on focused rerun. Local network reliability remains an open observation. The live Cloudflare Worker was unchanged from v15.5 and previously passed HTTPS reachability checks. Private hosted Actions were blocked before runner allocation by the account's compute allowance; that is not a compilation result.
 
 Physical v15.6 acceptance is **not recorded**. Use fake notes, disposable photos and an ordinary NDEF test tag. Record device/OS, version, Pass/Fail/Not run and the exact error.
 
