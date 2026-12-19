@@ -11,7 +11,7 @@ flowchart LR
   C <-->|Session relay| B[PACT Web browser]
 ```
 
-For device pairing, Find my device starts nearby search. The user selects a discovered device, enters its short code, compares the separate 12-digit safety code and confirms on both devices. A full pairing link or direct IP is available if discovery fails. Camera scanning of a device-pairing QR is not implemented. Local sync is explicit and depends on network reachability. Conflicting edits should be preserved for review; the device test of this behavior remains pending for v15.6.
+For device pairing, Find my device starts nearby search. The user selects a discovered device, enters its short code, compares the separate 12-digit safety code and confirms on both devices. A full pairing link or direct IP is available if discovery fails. Camera scanning of a device-pairing QR is not implemented. Local sync is explicit and depends on network reachability. Conflicting edits should be preserved for review; the device test of this behavior remains pending for v16.0.1.
 
 First-run tour completion is stored in the device's appearance settings. Help and tour replay run locally and do not grant sync or browser access.
 
