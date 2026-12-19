@@ -7,7 +7,7 @@ Experimental prerelease with a signed Android APK, unsigned Windows ZIP and cura
 - Folders, each folder's Topics and Spaces start collapsed; creating a folder or Topic opens the relevant group.
 - Added Android camera capture and one-page document scanning with an editable on-device Latin OCR draft. Users choose whether to save the photo, text, both or neither.
 - Fixed release-only ML Kit R8 missing optional-script warnings and an Android Gradle plug-in 9.3.1 lint crash by upgrading to 9.3.2. The patch version and versionCode 39 follow the build-fix convention.
-- Local signed Android and unsigned Windows builds passed; GitHub asset hashes match. Private hosted CI did not receive a runner, and physical camera, update and sync acceptance remain pending. The Store-identity MSIX is not Store-certified or signed.
+- Local signed Android and unsigned Windows builds passed; GitHub asset hashes match. Public PR #5 final CI passed Android, Windows/MSIX and Web jobs after an earlier Maven HTTP 429 download failure. Private hosted CI did not receive a runner. Physical camera, update and sync acceptance remain pending; the Store-identity MSIX is not Store-certified or signed.
 
 See [release status](docs/STATUS.md) and [testing](docs/TESTING.md).
 
