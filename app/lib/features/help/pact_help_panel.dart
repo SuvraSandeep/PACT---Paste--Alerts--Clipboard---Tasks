@@ -58,9 +58,9 @@ extension PactGuideTopicText on PactGuideTopic {
   };
 
   String get howTo => switch (this) {
-    PactGuideTopic.notes => 'Tap New Note, give it a name, type in the full-screen editor, then save. Use folders to group notes; Search finds them later. Open file imports an editable .txt copy. Your original file is not silently rewritten.',
+    PactGuideTopic.notes => 'Tap New Note, give it a name, type in the full-screen editor, then save. Open Folders in the sidebar or phone menu, then open a folder to see its Topics. Both start folded up; your notes have not vanished. Search finds them later. Open files imports an editable .txt copy. Your original file is not silently rewritten.',
     PactGuideTopic.todo => 'Open To-Do, tap New To-Do, and put each item on its own line. Tap a checkbox to mark a line done. Notes and To-Do stay separate, because even this app needs boundaries.',
-    PactGuideTopic.photos => 'Use Open file to import a photo, or attach one inside a note. Photos live on this device until you explicitly sync supported items. Videos are sitting this round out.',
+    PactGuideTopic.photos => 'On Android, tap Camera to take a photo or scan a document. Review the crop and editable detected text, then choose photo, text, both, or discard. Windows uses Open files for photo import. OCR can misread things, so give it a look before saving. Photos stay here until you explicitly sync supported items. Videos are sitting this round out.',
     PactGuideTopic.tasks => 'Open Tasks to keep device-local reminders. A reminder is not a legally binding promise from your phone; check the app and your device notification settings.',
     PactGuideTopic.bin => 'Deleted items can be recovered here for 30 days. The Bin does not sync. After 30 days, recovery copies are removed; the app cannot negotiate with time.',
     PactGuideTopic.devices => 'Put both PACT devices on the same reachable Wi-Fi or hotspot. On one, tap Show code on this device. On the other, tap Find my device. Choose its name, enter the six-character short code shown on the first device, then compare all 12 safety-code digits and confirm on both. Tap Sync and verify and check the result. If search fails, paste the full pairing link or use the address under Connection help.',

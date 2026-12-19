@@ -416,11 +416,18 @@ void main() {
 
       // 1. No Private Vault in sidebar; default Inbox + Work + Secret folders exist.
       expect(find.text('Private Vault'), findsNothing);
+      expect(find.byKey(const Key('folder-inbox')), findsNothing);
+      await tester.tap(find.byKey(const Key('sidebar-folders-header')));
+      await tester.pumpAndSettle();
       expect(find.byKey(const Key('folder-inbox')), findsOneWidget);
       expect(find.byKey(const Key('folder-work')), findsOneWidget);
       expect(find.byKey(const Key('folder-secret')), findsOneWidget);
 
-      // 2. Topics of unlocked folders appear; topics of locked folders stay hidden!
+      // 2. Topics start closed, then unlocked folders can reveal them.
+      expect(find.byKey(const Key('topic-inbox-general')), findsNothing);
+      await tester.tap(find.byKey(const Key('folder-expand-inbox')));
+      await tester.tap(find.byKey(const Key('folder-expand-work')));
+      await tester.pumpAndSettle();
       expect(find.byKey(const Key('topic-inbox-general')), findsOneWidget);
       expect(find.byKey(const Key('topic-work-sprint')), findsOneWidget);
       expect(find.byKey(const Key('topic-secret-keys')), findsNothing);
@@ -429,7 +436,17 @@ void main() {
       expect(find.text('Confidential personal emergency code'), findsNothing);
 
       // 3. Selecting locked folder opens private gate; unlocking reveals notes & child topics.
-      await tester.tap(find.byKey(const Key('folder-secret')));
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('folder-secret')),
+        100,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(
+        find.descendant(
+          of: find.byKey(const Key('folder-secret')),
+          matching: find.text('Secret'),
+        ),
+      );
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('locked-folder-gate')), findsOneWidget);
       expect(find.text('Confidential personal emergency code'), findsNothing);
@@ -439,6 +456,8 @@ void main() {
       expect(lockService.authCalls, 1);
       expect(lockService.secureHistory.last, isTrue);
       expect(find.byKey(const Key('unlocked-private-banner')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('folder-expand-secret')));
+      await tester.pumpAndSettle();
       expect(find.byKey(const Key('topic-secret-keys')), findsOneWidget);
       expect(find.text('Confidential personal emergency code'), findsOneWidget);
 
@@ -553,6 +572,8 @@ void main() {
 
       // Re-open drawer, tap locked Work folder, enter passcode to unlock.
       await tester.tap(find.byKey(const Key('mobile-drawer-btn')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('sidebar-folders-header')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Work').last);
       await tester.pumpAndSettle();

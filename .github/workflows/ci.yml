@@ -88,7 +88,7 @@ jobs:
       - name: Build Windows release preview
         working-directory: app
         run: flutter build windows --release --no-tree-shake-icons
-      - name: Validate unregistered Store MSIX packaging
+      - name: Validate reserved-identity Store MSIX packaging
         working-directory: app
         shell: pwsh
         run: |
@@ -103,4 +103,4 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $packages = @(Get-ChildItem -Path build -Recurse -File -Filter '*.msix')
           if ($packages.Count -ne 1) { throw "Expected one technical MSIX package; found $($packages.Count)." }
-          Write-Host "Technical MSIX package created: $($packages[0].Name)"
+          Write-Host "Store-identity MSIX package created (unsigned until certification): $($packages[0].Name)"

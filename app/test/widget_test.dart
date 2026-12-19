@@ -359,7 +359,13 @@ void main() {
         PactApp(openRepository: () async => _MemoryStore()),
       );
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.byIcon(Icons.delete_outline).first);
+      await tester.tap(find.byKey(const Key('sidebar-spaces-header')));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.byIcon(Icons.delete_outline),
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
       await tester.pump();
       await tester.tap(find.byIcon(Icons.delete_outline).first);
       await tester.pumpAndSettle();
@@ -407,7 +413,11 @@ void main() {
       expect(find.text('Updated note'), findsOneWidget);
       expect(store.items.single.body, 'Updated note');
 
-      await tester.tap(find.byIcon(Icons.check_circle_outline));
+      await tester.tap(find.byKey(const Key('sidebar-spaces-header')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Tasks'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Tasks'));
       await tester.pumpAndSettle();
       expect(
         find.text(
@@ -535,6 +545,8 @@ void main() {
       expect(find.text('1 of 2 complete'), findsNothing);
 
       // Dedicated To-Do section displays To-Do items separately and lets you add lines.
+      await tester.tap(find.byKey(const Key('sidebar-spaces-header')));
+      await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('sidebar-section-todo')));
       await tester.pumpAndSettle();
       expect(find.text('1 of 2 complete'), findsOneWidget);

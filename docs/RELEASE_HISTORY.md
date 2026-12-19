@@ -1,12 +1,13 @@
 # Release history
 
-PACT now has 26 public preview versions. **v15.6.0-preview.1 is the newest experimental prerelease.** The earlier 25 previews are archives; they are not validated update paths. Android signing, data migration and physical acceptance differ or remain unverified. Do not uninstall a current PACT app or clear its data to try an older build.
+PACT now has 27 public preview versions. **v16.0.1-preview.1 is the newest experimental prerelease.** The earlier 26 previews are archives; they are not validated update paths. Android signing, data migration and physical acceptance differ or remain unverified. Do not uninstall a current PACT app or clear its data to try an older build.
 
-The v15.6 release has a signed Android APK, unsigned Windows ZIP and SHA256SUMS.txt. Earlier releases retain their original assets. Each public tag has a curated source snapshot without private development history or signing material.
+The v16.0.1 release has a signed Android APK, unsigned Windows ZIP and SHA256SUMS.txt. Earlier releases retain their original assets. Each public tag has a curated source snapshot without private development history or signing material.
 
 | Version | Original publication date | Status |
 | --- | --- | --- |
-| [v15.6.0-preview.1](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v15.6.0-preview.1) | 2026-12-19 | Newest experimental prerelease; physical acceptance pending |
+| [v16.0.1-preview.1](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v16.0.1-preview.1) | 2026-12-19 | Newest experimental prerelease; camera/OCR and in-place update acceptance pending |
+| [v15.6.0-preview.1](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v15.6.0-preview.1) | 2026-12-19 | Earlier experimental prerelease; physical acceptance pending |
 | [v15.5.0-preview.1](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v15.5.0-preview.1) | 2026-12-19 | Earlier experimental prerelease; physical acceptance pending |
 | [v12.0.0-preview.1](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v12.0.0-preview.1) | 2026-12-05 | Earlier preview; device acceptance pending |
 | [v11.0.0-preview.1](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v11.0.0-preview.1) | 2026-12-04 | Legacy archive; do not use as an update |

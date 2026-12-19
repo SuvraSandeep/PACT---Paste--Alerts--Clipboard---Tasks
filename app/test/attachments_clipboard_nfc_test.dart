@@ -444,6 +444,12 @@ void main() {
           );
           await _pumpUntilFound(
             tester,
+            find.byKey(const Key('sidebar-folders-header')),
+          );
+          await tester.tap(find.byKey(const Key('sidebar-folders-header')));
+          await _pumpFrames(tester, 4);
+          await _pumpUntilFound(
+            tester,
             find.byKey(const Key('folder-smart-tags')),
           );
 

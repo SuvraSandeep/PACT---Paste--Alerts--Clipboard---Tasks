@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 15.6.0+37
+version: 16.0.1+39
 
 environment:
   sdk: ^3.14.0
@@ -42,6 +42,9 @@ dependencies:
   crypto: 3.0.8
   cryptography: 2.9.0
   file_picker: 13.4.1
+  image_picker: 1.2.4
+  google_mlkit_document_scanner: 0.7.2
+  google_mlkit_text_recognition: 1.0.3
 
 dev_dependencies:
   flutter_test:
@@ -97,15 +100,14 @@ flutter:
   # For details regarding fonts from package dependencies,
   # see https://flutter.dev/to/font-from-package
 
-# Technical packaging check only. These values are deliberately not a real
-# Partner Center identity. Replace them with the owner's reserved identity
-# before any Microsoft Store submission.
+# Reserved Partner Center product 9P04F24PK68N. Store certification signs the
+# submitted MSIX; this configuration does not sign the standalone Windows EXE.
 msix_config:
-  display_name: PACT Preview
-  publisher_display_name: PACT Unregistered Preview
-  identity_name: PACT.UnregisteredPreview
-  publisher: CN=PACT Unregistered Preview
-  msix_version: 15.6.0.0
+  display_name: PACT — Personal Archive & Collaboration Tool
+  publisher_display_name: Suvra Sandeep Dwibedy
+  identity_name: SuvraSandeepDwibedy.PACTPersonalArchiveCollaborati
+  publisher: CN=DE02DEE3-4EB5-43C2-A250-B9F5E4C27A90
+  msix_version: 16.0.1.0
   logo_path: windows/runner/resources/app_icon.png
   store: true
   sign_msix: false

@@ -1,5 +1,16 @@
 # Changelog
 
+## v16.0.1-preview.1 — 19 December 2026
+
+Experimental prerelease with a signed Android APK, unsigned Windows ZIP and curated source. PACT now expands to **Personal Archive & Collaboration Tool**; historical repository names retain the earlier expansion.
+
+- Folders, each folder's Topics and Spaces start collapsed; creating a folder or Topic opens the relevant group.
+- Added Android camera capture and one-page document scanning with an editable on-device Latin OCR draft. Users choose whether to save the photo, text, both or neither.
+- Fixed release-only ML Kit R8 missing optional-script warnings and an Android Gradle plug-in 9.3.1 lint crash by upgrading to 9.3.2. The patch version and versionCode 39 follow the build-fix convention.
+- Local signed Android and unsigned Windows builds passed; GitHub asset hashes match. Private hosted CI did not receive a runner, and physical camera, update and sync acceptance remain pending. The Store-identity MSIX is not Store-certified or signed.
+
+See [release status](docs/STATUS.md) and [testing](docs/TESTING.md).
+
 ## v15.6.0-preview.1 — 19 December 2026
 
 Public experimental prerelease with a signed Android APK, unsigned Windows ZIP and curated source.
