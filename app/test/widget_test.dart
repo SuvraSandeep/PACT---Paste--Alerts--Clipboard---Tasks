@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -109,6 +110,20 @@ class _PendingTxtFiles extends _TxtFiles {
 }
 
 void main() {
+  testWidgets('Android shell shows document scan and camera actions', (
+    tester,
+  ) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await tester.pumpWidget(
+      PactApp(openRepository: () async => _MemoryStore()),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('scan-document')), findsOneWidget);
+    expect(find.byKey(const Key('take-photo')), findsOneWidget);
+    expect(find.byKey(const Key('open-files-shell')), findsOneWidget);
+  });
+
   testWidgets(
     'Paste shows existing note feedback without creating a duplicate',
     (tester) async {

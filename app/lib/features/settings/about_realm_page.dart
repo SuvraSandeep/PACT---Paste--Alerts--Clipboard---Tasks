@@ -787,9 +787,16 @@ class _AboutRealmPageState extends State<AboutRealmPage>
                               fontWeight: FontWeight.w800,
                             ),
                           ),
-                          _monoChip('v15.5', primary),
                           _monoChip('0% CLOUD', const Color(0xFF34D399)),
                         ],
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        'Personal Archive & Collaboration Tool',
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w600,
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
                       ),
                       const SizedBox(height: 4),
                       Text(
