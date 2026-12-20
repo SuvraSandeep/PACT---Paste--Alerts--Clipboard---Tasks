@@ -1,6 +1,6 @@
-# The ML Kit Flutter bridge references optional OCR scripts. This release only
-# uses Latin recognition; those other language artifacts are not bundled.
-# Suppress R8's missing-class warning without adding unused language models.
+# The ML Kit Flutter bridge references the optional OCR script packs. They are
+# now added in build.gradle.kts; these rules stay as a safety net for builds
+# that drop a pack.
 -dontwarn com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions$Builder
 -dontwarn com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 -dontwarn com.google.mlkit.vision.text.devanagari.DevanagariTextRecognizerOptions$Builder

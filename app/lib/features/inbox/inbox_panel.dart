@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:desktop_drop/desktop_drop.dart';
 
 import '../../app/pact_app.dart';
 import '../../data/local_item_repository.dart';
@@ -15,125 +16,18 @@ import 'note_organizer_sheet.dart';
 import 'system_bridge.dart';
 import 'txt_file_service.dart';
 import '../../settings/appearance_settings.dart';
+import '../../settings/pact_achievements.dart';
 import '../../sync/web_relay_client.dart';
 import 'sample_workspace.dart';
 import 'document_capture_service.dart';
+import 'photo_viewer_page.dart';
+import 'photo_enhancer.dart';
+import 'photo_pdf.dart';
+import 'similar_photos_page.dart';
 
 enum _NoteCategory { all, pinned, photos, code }
 
 enum _DetectedNoteType { conflict, code, checklist, text }
-
-enum _CaptureAction { photo, text, both }
-
-class _CaptureDecision {
-  const _CaptureDecision(this.action, this.text);
-  final _CaptureAction action;
-  final String text;
-}
-
-class _CapturePreviewSheet extends StatefulWidget {
-  const _CapturePreviewSheet({
-    required this.image,
-    required this.scanned,
-    required this.recognizedText,
-    required this.ocrError,
-  });
-
-  final File image;
-  final bool scanned;
-  final String recognizedText;
-  final String? ocrError;
-
-  @override
-  State<_CapturePreviewSheet> createState() => _CapturePreviewSheetState();
-}
-
-class _CapturePreviewSheetState extends State<_CapturePreviewSheet> {
-  late final TextEditingController _text;
-
-  @override
-  void initState() {
-    super.initState();
-    _text = TextEditingController(text: widget.recognizedText);
-  }
-
-  @override
-  void dispose() {
-    _text.dispose();
-    super.dispose();
-  }
-
-  void _save(_CaptureAction action) {
-    Navigator.pop(context, _CaptureDecision(action, _text.text));
-  }
-
-  @override
-  Widget build(BuildContext context) => SafeArea(
-    child: Padding(
-      padding: EdgeInsets.fromLTRB(
-        16,
-        12,
-        16,
-        MediaQuery.viewInsetsOf(context).bottom + 16,
-      ),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              widget.scanned ? 'Clean scan' : 'New photo',
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            const SizedBox(height: 8),
-            SizedBox(
-              height: 170,
-              child: Image.file(widget.image, fit: BoxFit.contain),
-            ),
-            const SizedBox(height: 8),
-            Text(
-              widget.ocrError ??
-                  (widget.recognizedText.isEmpty
-                      ? 'No readable Latin text found. Keep the photo or try better lighting.'
-                      : 'Possible document text found. Check and edit before saving; line breaks may need correction.'),
-            ),
-            if (widget.recognizedText.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              TextField(
-                controller: _text,
-                maxLines: 7,
-                minLines: 3,
-                decoration: const InputDecoration(
-                  labelText: 'Extracted text (editable)',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-            ],
-            const SizedBox(height: 12),
-            FilledButton(
-              onPressed: () => _save(_CaptureAction.photo),
-              child: const Text('Save photo'),
-            ),
-            if (widget.recognizedText.isNotEmpty) ...[
-              OutlinedButton(
-                onPressed: () => _save(_CaptureAction.both),
-                child: const Text('Save photo and text'),
-              ),
-              TextButton(
-                onPressed: () => _save(_CaptureAction.text),
-                child: const Text('Save text only'),
-              ),
-            ],
-            TextButton(
-              onPressed: () => Navigator.pop(context),
-              child: const Text('Discard'),
-            ),
-          ],
-        ),
-      ),
-    ),
-  );
-}
 
 class InboxPanel extends StatefulWidget {
   const InboxPanel({
@@ -142,7 +36,6 @@ class InboxPanel extends StatefulWidget {
     required this.appearance,
     this.txtFiles,
     this.openDevices,
-    this.openTasks,
     this.controller,
     this.viewInBrowser,
     this.folderLock,
@@ -153,7 +46,6 @@ class InboxPanel extends StatefulWidget {
   final AppearanceController appearance;
   final TxtFileService? txtFiles;
   final VoidCallback? openDevices;
-  final VoidCallback? openTasks;
   final InboxWorkspaceController? controller;
   final Future<void> Function(WebSyncScope scope)? viewInBrowser;
   final FolderLockService? folderLock;
@@ -188,6 +80,13 @@ class _InboxPanelState extends State<InboxPanel> {
   bool _grid = false;
   bool _pasting = false;
   bool _capturing = false;
+  static const _photoPage = 60;
+  int _visiblePhotos = _photoPage;
+  String _photoViewKey = '';
+  final Set<String> _selectedPhotoIds = <String>{};
+  bool _dropping = false;
+  _PhotoSort _photoSort = _PhotoSort.newest;
+  _PhotoFilter _photoFilter = _PhotoFilter.all;
   bool _showStarterGuide = true;
   _NoteCategory _category = _NoteCategory.all;
   String? _error;
@@ -405,6 +304,14 @@ class _InboxPanelState extends State<InboxPanel> {
     return count;
   }
 
+  /// Photos that are not attached to a note appear in All notes and Photos.
+  int _standalonePublicPhotoCount() {
+    if (widget.todoMode) return 0;
+    return _photos
+        .where((p) => p.noteId == null && !_isFolderRecordLocked(p.folderId))
+        .length;
+  }
+
   void _pushControllerSnapshot() {
     final controller = widget.controller;
     if (controller == null) return;
@@ -412,16 +319,16 @@ class _InboxPanelState extends State<InboxPanel> {
     final filteredCount = locked ? 0 : _items.where(_matchesCategory).length;
     final notesOnly = _items.where((i) => !isTodoNoteBody(i.body)).toList();
     final todoOnlyCount = _items.where((i) => isTodoNoteBody(i.body)).length;
-    final photoNotesCount = _publicNotesWithPhotosCount();
+    final standalonePhotoCount = _standalonePublicPhotoCount();
+    final photoNotesCount =
+        _publicNotesWithPhotosCount() + standalonePhotoCount;
     final visibleCount = switch (controller.view) {
       InboxFilterView.photos => photoNotesCount,
       InboxFilterView.all =>
         locked
             ? 0
             : filteredCount +
-                  (!widget.todoMode && _category == _NoteCategory.all
-                      ? _photos.where((p) => p.noteId == null).length
-                      : 0),
+                  (_category == _NoteCategory.all ? standalonePhotoCount : 0),
       InboxFilterView.peer => _peerSnapshot?.notes.length ?? 0,
       _ => filteredCount,
     };
@@ -431,7 +338,7 @@ class _InboxPanelState extends State<InboxPanel> {
         ready: _repository != null,
         pasting: _pasting,
         supportsCollections: _repository is LocalItemRepository,
-        totalNotesCount: notesOnly.length,
+        totalNotesCount: notesOnly.length + standalonePhotoCount,
         pinnedCount:
             (widget.todoMode
                     ? _items.where((i) => isTodoNoteBody(i.body))
@@ -463,6 +370,7 @@ class _InboxPanelState extends State<InboxPanel> {
       _repository = repository;
       await _reload();
       await _refreshPeerSnapshot();
+      unawaited(_recoverLostPhoto());
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -575,6 +483,15 @@ class _InboxPanelState extends State<InboxPanel> {
             ], allowLocked: allowLocked)
           : const <String, List<LocalPhoto>>{};
       if (mounted && generation == _loadGeneration) {
+        final viewKey =
+            '$_folderFilter|$_topicFilter|${_category.name}|${_search.text}';
+        if (viewKey != _photoViewKey) {
+          _photoViewKey = viewKey;
+          _visiblePhotos = _photoPage;
+        }
+        _selectedPhotoIds.removeWhere(
+          (id) => !photos.any((photo) => photo.id == id),
+        );
         setState(() {
           _items = items;
           _photos = photos;
@@ -616,6 +533,21 @@ class _InboxPanelState extends State<InboxPanel> {
   ]) async {
     final repository = _repository;
     if (repository == null) return;
+    if (item != null && repository is LocalItemRepository) {
+      unawaited(repository.recordNoteOpened(item.id));
+    }
+    var newNoteTopicId = item == null ? _topicFilter : null;
+    if (newNoteTopicId != null && repository is LocalItemRepository) {
+      try {
+        // A topic that names a photo cannot also be used by notes.
+        if (await repository.topicHasPhoto(newNoteTopicId)) {
+          newNoteTopicId = null;
+        }
+      } catch (_) {
+        newNoteTopicId = _topicFilter;
+      }
+    }
+    if (!mounted) return;
     final saved = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
@@ -627,7 +559,7 @@ class _InboxPanelState extends State<InboxPanel> {
           initialText: document?.body ?? initialText,
           fileName: document?.name,
           initialFolderId: item == null ? _folderFilter : null,
-          initialTopicId: item == null ? _topicFilter : null,
+          initialTopicId: newNoteTopicId,
           isTodoMode:
               widget.todoMode || (item != null && isTodoNoteBody(item.body)),
         ),
@@ -689,6 +621,90 @@ class _InboxPanelState extends State<InboxPanel> {
     if (choice == 'photo' && mounted) await _importPhoto();
   }
 
+  /// Folder for a new photo: the open folder, else the open topic's folder.
+  String _targetFolderId() {
+    final folder = _folderFilter;
+    if (folder != null) return folder;
+    final topicId = _topicFilter;
+    if (topicId != null) {
+      for (final topic in _topics) {
+        if (topic.id == topicId) {
+          return topic.parentFolderId ?? LocalItemRepository.inboxFolderId;
+        }
+      }
+    }
+    return LocalItemRepository.inboxFolderId;
+  }
+
+  /// A topic names exactly one photo or note. A new photo is not put under a
+  /// topic that is already in use; it goes into the folder without one.
+  Future<List<String>> _topicIdsForNewPhoto(
+    LocalItemRepository repository,
+  ) async {
+    final topicId = _topicFilter;
+    if (topicId == null) return const [];
+    final taken =
+        await repository.topicHasPhoto(topicId) ||
+        await repository.topicHasNote(topicId);
+    return taken ? const [] : [topicId];
+  }
+
+  /// A photo's topic is its name; photos without one show the file name.
+  String _photoTitle(LocalPhoto photo) {
+    final topicName = _photoTopicName(photo);
+    return topicName.isEmpty ? photo.name : topicName;
+  }
+
+  String _photoTopicName(LocalPhoto photo) {
+    for (final topic in _topics) {
+      if (photo.topicIds.contains(topic.id)) return topic.name;
+    }
+    return '';
+  }
+
+  String _cameraPhotoName() {
+    final now = DateTime.now();
+    String two(int value) => value.toString().padLeft(2, '0');
+    return 'Photo ${now.year}-${two(now.month)}-${two(now.day)} '
+        '${two(now.hour)}.${two(now.minute)}.jpg';
+  }
+
+  /// Asks for an optional name right after a photo is saved. The photo is
+  /// already safe, so skipping or a name clash never loses it.
+  Future<LocalPhoto> _offerName(
+    LocalItemRepository repository,
+    LocalPhoto photo,
+  ) async {
+    if (photo.topicIds.isNotEmpty || !mounted) return photo;
+    final name = await askCollectionName(
+      context,
+      'photo',
+      actionLabel: 'Save name',
+    );
+    if (name == null || name.trim().isEmpty || !mounted) return photo;
+    try {
+      final named = await repository.organizePhotoNamed(
+        photo.id,
+        folderId: photo.folderId,
+        name: name,
+      );
+      unawaited(PactAchievements.instance.unlock(PactAchievement.namedPhoto));
+      return named;
+    } catch (error) {
+      if (mounted) {
+        final text = error is StateError
+            ? error.message
+            : error is ArgumentError
+            ? error.message.toString()
+            : 'The name could not be saved.';
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Photo saved without a name. $text')),
+        );
+      }
+      return photo;
+    }
+  }
+
   Future<void> _importPhoto() async {
     final repository = _repository;
     if (repository is! LocalItemRepository) return;
@@ -701,9 +717,14 @@ class _InboxPanelState extends State<InboxPanel> {
       final result = await repository.importPhoto(
         file.name,
         file.readAsByteStream(),
-        folderId: _folderFilter ?? LocalItemRepository.inboxFolderId,
-        topicIds: _topicFilter == null ? const [] : [_topicFilter!],
+        folderId: _targetFolderId(),
+        topicIds: await _topicIdsForNewPhoto(repository),
       );
+      if (!mounted) return;
+      if (!result.alreadyPresent) {
+        final named = await _offerName(repository, result.photo);
+        unawaited(_autoScan(repository, named));
+      }
       if (!mounted) return;
       await _reload();
       if (!mounted) return;
@@ -718,12 +739,91 @@ class _InboxPanelState extends State<InboxPanel> {
       );
     } on FormatException catch (error) {
       if (mounted) setState(() => _error = error.message.toString());
+    } on StateError catch (error) {
+      if (mounted) setState(() => _error = error.message);
     } catch (error) {
       if (mounted) setState(() => _error = 'Could not import photo: $error');
     }
   }
 
-  Future<void> _captureImage({String? mode}) async {
+  /// Saves pictures dropped onto the window (Windows). Each file is checked
+  /// like any imported photo; files that are not JPEG, PNG or WebP are skipped.
+  Future<void> _importDropped(Iterable<DropItem> files) async {
+    final repository = _repository;
+    if (repository is! LocalItemRepository || widget.todoMode) return;
+    if (_isCurrentFolderLocked) {
+      final target = _activeFolderRecord;
+      if (target != null) await _unlockFolderInteractive(target);
+      return;
+    }
+    var saved = 0;
+    var duplicates = 0;
+    var skipped = 0;
+    for (final item in files) {
+      try {
+        final result = await repository.importPhoto(
+          item.name,
+          item.openRead(),
+          folderId: _targetFolderId(),
+        );
+        if (result.alreadyPresent) {
+          duplicates++;
+        } else {
+          saved++;
+          unawaited(_autoScan(repository, result.photo));
+        }
+      } catch (_) {
+        skipped++;
+      }
+    }
+    if (!mounted) return;
+    await _reload();
+    if (!mounted) return;
+    final parts = <String>[
+      if (saved > 0) 'Saved $saved ${saved == 1 ? 'photo' : 'photos'}.',
+      if (duplicates > 0) '$duplicates already in PACT.',
+      if (skipped > 0) '$skipped skipped (not a JPEG, PNG or WebP photo).',
+    ];
+    if (parts.isEmpty) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(parts.join(' '))));
+  }
+
+  /// Android can close PACT while the camera app is open. Save the picture the
+  /// system kept for us so it is not lost.
+  Future<void> _recoverLostPhoto() async {
+    if (!_canCaptureImage) return;
+    final repository = _repository;
+    if (repository is! LocalItemRepository) return;
+    final file = await const DocumentCaptureService().recoverLostPhoto();
+    if (file == null || !mounted) return;
+    try {
+      final result = await repository.importPhoto(
+        _cameraPhotoName(),
+        file.openRead(),
+        folderId: LocalItemRepository.inboxFolderId,
+      );
+      try {
+        await file.delete();
+      } catch (_) {
+        // The picture is saved; a leftover cache file is harmless.
+      }
+      if (!mounted || result.alreadyPresent) return;
+      await _reload();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Recovered a photo taken before PACT restarted. It is in Inbox.',
+          ),
+        ),
+      );
+    } catch (_) {
+      // Recovery is best effort; the normal Take photo path reports errors.
+    }
+  }
+
+  Future<void> _takePhoto() async {
     if (_capturing || !_canCaptureImage) return;
     if (_isCurrentFolderLocked) {
       final target = _activeFolderRecord;
@@ -732,97 +832,65 @@ class _InboxPanelState extends State<InboxPanel> {
     }
     final repository = _repository;
     if (repository is! LocalItemRepository) return;
-    final choice =
-        mode ??
-        await showModalBottomSheet<String>(
-          context: context,
-          builder: (context) => SafeArea(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                ListTile(
-                  leading: const Icon(Icons.camera_alt_outlined),
-                  title: const Text('Take photo'),
-                  subtitle: const Text('Keep the original camera image'),
-                  onTap: () => Navigator.pop(context, 'photo'),
-                ),
-                ListTile(
-                  leading: const Icon(Icons.document_scanner_outlined),
-                  title: const Text('Scan a document'),
-                  subtitle: const Text(
-                    'Detect edges, crop and improve readability',
-                  ),
-                  onTap: () => Navigator.pop(context, 'scan'),
-                ),
-              ],
-            ),
-          ),
-        );
-    if (choice == null || !mounted) return;
-    setState(() => _capturing = true);
-    var photoSaved = false;
+    setState(() {
+      _capturing = true;
+      _error = null;
+    });
     try {
-      const capture = DocumentCaptureService();
-      final image = choice == 'scan'
-          ? await capture.scanDocument()
-          : await capture.takePhoto();
+      final image = await const DocumentCaptureService().takePhoto();
       if (image == null || !mounted) return;
-      String recognizedText = '';
-      String? ocrError;
+      final result = await repository.importPhoto(
+        _cameraPhotoName(),
+        image.openRead(),
+        folderId: _targetFolderId(),
+        topicIds: await _topicIdsForNewPhoto(repository),
+      );
       try {
-        recognizedText = await capture.readText(image);
+        // The camera leaves its own copy in app cache; PACT keeps one copy.
+        await image.delete();
       } catch (_) {
-        ocrError =
-            'Text detection was unavailable. You can still save the photo.';
+        // A leftover cache file is harmless; the photo is already saved.
       }
       if (!mounted) return;
-      final decision = await showModalBottomSheet<_CaptureDecision>(
-        context: context,
-        isScrollControlled: true,
-        builder: (context) => _CapturePreviewSheet(
-          image: image,
-          scanned: choice == 'scan',
-          recognizedText: recognizedText,
-          ocrError: ocrError,
-        ),
-      );
-      if (decision == null || !mounted) return;
-      final editedText = decision.text.trim();
-      final folderId = _folderFilter ?? LocalItemRepository.inboxFolderId;
-      final topicIds = _topicFilter == null ? <String>[] : [_topicFilter!];
-      if (decision.action == _CaptureAction.photo ||
-          decision.action == _CaptureAction.both) {
-        await repository.importPhoto(
-          choice == 'scan' ? 'Document scan.jpg' : 'Camera photo.jpg',
-          image.openRead(),
-          folderId: folderId,
-          topicIds: topicIds,
-        );
-        photoSaved = true;
-      }
-      if ((decision.action == _CaptureAction.text ||
-              decision.action == _CaptureAction.both) &&
-          editedText.isNotEmpty) {
-        await repository.createTextInFolder(
-          editedText,
-          folderId,
-          topicIds: topicIds,
-        );
+      final named = result.alreadyPresent
+          ? result.photo
+          : await _offerName(repository, result.photo);
+      if (!result.alreadyPresent) {
+        unawaited(_autoScan(repository, named));
+        unawaited(PactAchievements.instance.unlock(PactAchievement.tookPhoto));
       }
       if (!mounted) return;
       await _reload();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Saved here. Tap Sync to send it to your own device.'),
+        SnackBar(
+          content: Text(
+            result.alreadyPresent
+                ? 'This photo is already in PACT.'
+                : 'Photo saved. Tap Sync to send it to your own device.',
+          ),
+          action: SnackBarAction(
+            label: 'Open',
+            onPressed: () => unawaited(_openPhoto(named)),
+          ),
         ),
       );
+    } on PlatformException catch (error) {
+      if (mounted) {
+        setState(
+          () => _error = error.code == 'camera_access_denied'
+              ? 'Camera access is off. Allow Camera for PACT in Android Settings, or use Open files. No item was saved.'
+              : 'The camera could not start (${error.code}). No item was saved. Try Open files.',
+        );
+      }
+    } on FormatException catch (error) {
+      if (mounted) setState(() => _error = error.message.toString());
+    } on StateError catch (error) {
+      if (mounted) setState(() => _error = error.message);
     } catch (_) {
       if (mounted) {
         setState(
-          () => _error = photoSaved
-              ? 'Photo was saved, but text could not be saved. Check Photos before trying again.'
-              : 'Camera or document scan did not finish. No new item was saved. Try Take photo or Open files.',
+          () => _error = 'The camera did not finish. No new item was saved. Try again or use Open files.',
         );
       }
     } finally {
@@ -831,23 +899,193 @@ class _InboxPanelState extends State<InboxPanel> {
   }
 
   Future<void> _openPhoto(LocalPhoto photo) async {
+    final repository = _repository;
+    if (repository is! LocalItemRepository || !mounted) return;
+    final list = _arrangePhotos(
+      _photos
+          .where((p) => p.noteId == null && !_isFolderRecordLocked(p.folderId))
+          .toList(),
+    );
     await Navigator.push<void>(
       context,
       MaterialPageRoute(
-        builder: (context) => Scaffold(
-          appBar: AppBar(title: Text(photo.name)),
-          body: Center(
-            child: InteractiveViewer(
-              child: Image.file(
-                File(photo.filePath),
-                errorBuilder: (_, _, _) =>
-                    const Text('Photo file is missing or damaged.'),
-              ),
-            ),
-          ),
+        builder: (_) => PhotoViewerPage(
+          repository: repository,
+          photo: photo,
+          photos: list.any((p) => p.id == photo.id) ? list : [photo],
+          ocrScript: widget.appearance.settings.ocrScript,
         ),
       ),
     );
+    if (mounted) await _reload();
+  }
+
+  // --- Sorting, filters, PDF and similar photos -----------------------
+
+  List<LocalPhoto> _arrangePhotos(List<LocalPhoto> photos) {
+    final recentSince = DateTime.now().toUtc().subtract(
+      const Duration(days: 7),
+    );
+    final kept = photos
+        .where(
+          (photo) => switch (_photoFilter) {
+            _PhotoFilter.all => true,
+            _PhotoFilter.unnamed => _photoTopicName(photo).isEmpty,
+            _PhotoFilter.recent => photo.createdAt.isAfter(recentSince),
+          },
+        )
+        .toList();
+    switch (_photoSort) {
+      case _PhotoSort.newest:
+        kept.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      case _PhotoSort.oldest:
+        kept.sort((a, b) => a.createdAt.compareTo(b.createdAt));
+      case _PhotoSort.name:
+        kept.sort(
+          (a, b) =>
+              _photoTitle(a)
+                  .toLowerCase()
+                  .compareTo(_photoTitle(b).toLowerCase()),
+        );
+    }
+    return kept;
+  }
+
+  Widget _buildPhotoToolbar(ThemeData theme) => Wrap(
+    key: const Key('photo-toolbar'),
+    spacing: 8,
+    runSpacing: 6,
+    crossAxisAlignment: WrapCrossAlignment.center,
+    children: [
+      for (final filter in _PhotoFilter.values)
+        ChoiceChip(
+          key: Key('photo-filter-${filter.name}'),
+          label: Text(switch (filter) {
+            _PhotoFilter.all => 'All photos',
+            _PhotoFilter.unnamed => 'No name yet',
+            _PhotoFilter.recent => 'Last 7 days',
+          }),
+          selected: _photoFilter == filter,
+          onSelected: (_) => setState(() {
+            _photoFilter = filter;
+            _visiblePhotos = _photoPage;
+          }),
+        ),
+      PopupMenuButton<_PhotoSort>(
+        key: const Key('photo-sort'),
+        tooltip: 'Sort photos',
+        initialValue: _photoSort,
+        onSelected: (value) => setState(() => _photoSort = value),
+        itemBuilder: (_) => const [
+          PopupMenuItem(value: _PhotoSort.newest, child: Text('Newest first')),
+          PopupMenuItem(value: _PhotoSort.oldest, child: Text('Oldest first')),
+          PopupMenuItem(value: _PhotoSort.name, child: Text('By name')),
+        ],
+        child: Chip(
+          avatar: const Icon(Icons.sort, size: 18),
+          label: Text(switch (_photoSort) {
+            _PhotoSort.newest => 'Newest first',
+            _PhotoSort.oldest => 'Oldest first',
+            _PhotoSort.name => 'By name',
+          }),
+        ),
+      ),
+      if (_repository is LocalItemRepository)
+        TextButton.icon(
+          key: const Key('photo-find-similar'),
+          onPressed: _openSimilarPhotos,
+          icon: const Icon(Icons.compare_outlined),
+          label: const Text('Find similar'),
+        ),
+      Text(
+        'Press and hold a photo to select several.',
+        style: theme.textTheme.bodySmall,
+      ),
+    ],
+  );
+
+  Future<void> _openSimilarPhotos() async {
+    final repository = _repository;
+    if (repository is! LocalItemRepository) return;
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+        builder: (_) =>
+            SimilarPhotosPage(repository: repository, titleOf: _photoTitle),
+      ),
+    );
+    if (mounted) await _reload();
+  }
+
+  Future<void> _exportSelectedPdf() async {
+    final selected = _selectedPhotos;
+    if (selected.isEmpty) return;
+    setState(() => _capturing = true);
+    try {
+      final pages = <Uint8List>[];
+      for (final photo in selected) {
+        final original = await File(photo.filePath).readAsBytes();
+        // Re-encoding gives upright JPEG pages without location details.
+        final page = await transformPhotoBytes(original);
+        if (page != null) pages.add(page);
+      }
+      if (pages.isEmpty) {
+        throw const FormatException('None of these photos could be read.');
+      }
+      final pdf = await buildPhotoPdf(pages);
+      unawaited(PactAchievements.instance.unlock(PactAchievement.madePdf));
+      final saved = await FilePicker.saveFile(
+        dialogTitle: 'Save photos as PDF',
+        fileName: 'PACT photos.pdf',
+        bytes: pdf,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            saved == null
+                ? 'PDF not saved.'
+                : 'Saved a ${pages.length}-page PDF.${pages.length < selected.length ? ' ${selected.length - pages.length} could not be read.' : ''}',
+          ),
+        ),
+      );
+    } on FormatException catch (error) {
+      if (mounted) setState(() => _error = error.message);
+    } catch (_) {
+      if (mounted) setState(() => _error = 'Could not create the PDF.');
+    } finally {
+      if (mounted) setState(() => _capturing = false);
+    }
+  }
+
+  /// Reads text from a newly saved photo in the background when the person
+  /// turned on automatic scanning. Failures are silent: the photo is saved.
+  Future<void> _autoScan(
+    LocalItemRepository repository,
+    LocalPhoto photo,
+  ) async {
+    final settings = widget.appearance.settings;
+    if (!settings.autoScanPhotos || !DocumentCaptureService.supportsTextScan) {
+      return;
+    }
+    try {
+      final text = await const DocumentCaptureService().readText(
+        File(photo.filePath),
+        script: settings.ocrScript,
+      );
+      if (text.trim().isNotEmpty) {
+        await repository.setPhotoText(photo.id, text);
+      }
+    } catch (_) {
+      // Scan for text can still be run by hand from the photo.
+    }
+  }
+
+  Future<void> _organizePhoto(LocalPhoto photo) async {
+    final repository = _repository;
+    if (repository is! LocalItemRepository) return;
+    final moved = await showPhotoOrganizer(context, repository, photo);
+    if (moved != null && mounted) await _reload();
   }
 
   Future<void> _deletePhoto(LocalPhoto photo) async {
@@ -857,8 +1095,8 @@ class _InboxPanelState extends State<InboxPanel> {
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Move photo to Recycle Bin?'),
-        content: const Text(
-          'The photo will be removed from paired devices after sync. A recovery copy stays only on this device for 30 days.',
+        content: Text(
+          'The photo will be removed from paired devices after sync. A recovery copy stays only on this device ${LocalItemRepository.binRetentionLabel}.',
         ),
         actions: [
           TextButton(
@@ -892,56 +1130,393 @@ class _InboxPanelState extends State<InboxPanel> {
     }
   }
 
-  Widget _buildPhotoCard(LocalPhoto photo, double width) => SizedBox(
-    width: width,
-    child: Card.outlined(
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          InkWell(
-            onTap: () => _openPhoto(photo),
-            child: SizedBox(
-              width: double.infinity,
-              height: _grid ? 150 : 110,
-              child: Image.file(
-                File(photo.filePath),
-                fit: BoxFit.cover,
-                cacheWidth: 700,
-                errorBuilder: (_, _, _) =>
-                    const Center(child: Text('Photo unavailable')),
-              ),
-            ),
+  // --- Selecting several photos ---------------------------------------
+
+  void _toggleSelectPhoto(LocalPhoto photo) {
+    setState(() {
+      if (!_selectedPhotoIds.remove(photo.id)) _selectedPhotoIds.add(photo.id);
+    });
+  }
+
+  List<LocalPhoto> get _selectedPhotos => [
+    for (final photo in _photos)
+      if (_selectedPhotoIds.contains(photo.id)) photo,
+  ];
+
+  void _clearPhotoSelection() => setState(_selectedPhotoIds.clear);
+
+  Future<void> _bulkDeletePhotos() async {
+    final repository = _repository;
+    final selected = _selectedPhotos;
+    if (repository is! LocalItemRepository || selected.isEmpty) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: Text(
+          'Move ${selected.length} ${selected.length == 1 ? 'photo' : 'photos'} to Recycle Bin?',
+        ),
+        content: Text(
+          'The photos will be removed from paired devices after sync. Recovery copies stay only on this device ${LocalItemRepository.binRetentionLabel}.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
           ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-            child: Row(
-              children: [
-                const Icon(Icons.photo_outlined, size: 18),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    photo.name,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                PopupMenuButton<String>(
-                  tooltip: 'Photo options',
-                  onSelected: (value) {
-                    if (value == 'delete') _deletePhoto(photo);
-                  },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(value: 'delete', child: Text('Move to Bin')),
-                  ],
-                ),
-              ],
+          FilledButton(
+            key: const Key('bulk-delete-confirm'),
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Move to Bin'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    var failed = 0;
+    for (final photo in selected) {
+      try {
+        await repository.movePhotoToBin(photo.id);
+      } catch (_) {
+        failed++;
+      }
+    }
+    _selectedPhotoIds.clear();
+    if (!mounted) return;
+    await _reload();
+    if (!mounted) return;
+    final binned = [for (final photo in selected) photo.id];
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 10),
+        content: Text(
+          failed == 0
+              ? 'Moved ${selected.length} to this device’s Bin.'
+              : 'Moved ${selected.length - failed}; $failed could not be moved.',
+        ),
+        action: SnackBarAction(
+          key: const Key('bulk-undo'),
+          label: 'Undo',
+          onPressed: () => unawaited(_undoBulkDelete(binned)),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _undoBulkDelete(List<String> photoIds) async {
+    final repository = _repository;
+    if (repository is! LocalItemRepository) return;
+    var restored = 0;
+    for (final id in photoIds) {
+      try {
+        await repository.restorePhotoFromBin(id);
+        restored++;
+      } catch (_) {
+        continue;
+      }
+    }
+    if (!mounted) return;
+    await _reload();
+    if (!mounted) return;
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text('Restored $restored from the Bin.')));
+  }
+
+  /// Puts moved or renamed photos back where they were, with their old names.
+  Future<void> _undoReorganize(
+    List<({LocalPhoto now, String folderId, String name})> changes,
+  ) async {
+    final repository = _repository;
+    if (repository is! LocalItemRepository) return;
+    var undone = 0;
+    for (final change in changes) {
+      try {
+        await repository.organizePhotoNamed(
+          change.now.id,
+          folderId: change.folderId,
+          name: change.name,
+        );
+        undone++;
+      } catch (_) {
+        continue;
+      }
+    }
+    if (!mounted) return;
+    await _reload();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Undid $undone of ${changes.length}.')),
+    );
+  }
+
+  void _reportReorganize(
+    String doneText,
+    String partialText,
+    int total,
+    int failed,
+    List<({LocalPhoto now, String folderId, String name})> changes,
+  ) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        duration: const Duration(seconds: 10),
+        content: Text(failed == 0 ? doneText : partialText),
+        action: changes.isEmpty
+            ? null
+            : SnackBarAction(
+                key: const Key('bulk-undo'),
+                label: 'Undo',
+                onPressed: () => unawaited(_undoReorganize(changes)),
+              ),
+      ),
+    );
+  }
+
+  Future<void> _bulkMovePhotos() async {
+    final repository = _repository;
+    final selected = _selectedPhotos;
+    if (repository is! LocalItemRepository || selected.isEmpty) return;
+    final target = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: const Text('Move to folder'),
+        children: [
+          for (final folder in _folders)
+            SimpleDialogOption(
+              key: Key('bulk-move-${folder.id}'),
+              onPressed: () => Navigator.pop(context, folder.id),
+              child: Text(folder.name),
             ),
+        ],
+      ),
+    );
+    if (target == null || !mounted) return;
+    var failed = 0;
+    final changes = <({LocalPhoto now, String folderId, String name})>[];
+    for (final photo in selected) {
+      try {
+        final name = _photoTopicName(photo);
+        final moved = await repository.organizePhotoNamed(
+          photo.id,
+          folderId: target,
+          name: name,
+        );
+        if (moved.id != photo.id) {
+          changes.add((now: moved, folderId: photo.folderId, name: name));
+        }
+      } catch (_) {
+        failed++;
+      }
+    }
+    _selectedPhotoIds.clear();
+    if (!mounted) return;
+    await _reload();
+    if (!mounted) return;
+    _reportReorganize(
+      'Moved ${selected.length} to the folder.',
+      'Moved ${selected.length - failed}; $failed could not be moved.',
+      selected.length,
+      failed,
+      changes,
+    );
+  }
+
+  Future<void> _bulkRenamePhotos() async {
+    final repository = _repository;
+    final selected = _selectedPhotos;
+    if (repository is! LocalItemRepository || selected.isEmpty) return;
+    final base = await askCollectionName(
+      context,
+      'photo',
+      initial: '',
+      actionLabel: selected.length == 1 ? 'Rename' : 'Rename and number',
+    );
+    if (base == null || base.trim().isEmpty || !mounted) return;
+    var failed = 0;
+    final changes = <({LocalPhoto now, String folderId, String name})>[];
+    for (var i = 0; i < selected.length; i++) {
+      final name = selected.length == 1
+          ? base.trim()
+          : '${base.trim()} ${i + 1}';
+      try {
+        final oldName = _photoTopicName(selected[i]);
+        final renamed = await repository.organizePhotoNamed(
+          selected[i].id,
+          folderId: selected[i].folderId,
+          name: name,
+        );
+        if (renamed.id != selected[i].id) {
+          changes.add((
+            now: renamed,
+            folderId: selected[i].folderId,
+            name: oldName,
+          ));
+        }
+      } catch (_) {
+        failed++;
+      }
+    }
+    _selectedPhotoIds.clear();
+    if (!mounted) return;
+    await _reload();
+    if (!mounted) return;
+    _reportReorganize(
+      'Renamed ${selected.length}.',
+      'Renamed ${selected.length - failed}; $failed kept their name because it is already used.',
+      selected.length,
+      failed,
+      changes,
+    );
+  }
+
+  Widget _buildSelectionBar(ThemeData theme) => Card.outlined(
+    key: const Key('photo-selection-bar'),
+    child: Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      child: Wrap(
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: 8,
+        runSpacing: 4,
+        children: [
+          Text(
+            '${_selectedPhotoIds.length} selected',
+            style: theme.textTheme.titleSmall,
+          ),
+          TextButton.icon(
+            key: const Key('bulk-move'),
+            onPressed: _bulkMovePhotos,
+            icon: const Icon(Icons.drive_file_move_outline),
+            label: const Text('Move'),
+          ),
+          TextButton.icon(
+            key: const Key('bulk-rename'),
+            onPressed: _bulkRenamePhotos,
+            icon: const Icon(Icons.drive_file_rename_outline),
+            label: const Text('Rename'),
+          ),
+          TextButton.icon(
+            key: const Key('bulk-pdf'),
+            onPressed: _capturing ? null : _exportSelectedPdf,
+            icon: const Icon(Icons.picture_as_pdf_outlined),
+            label: const Text('Save as PDF'),
+          ),
+          TextButton.icon(
+            key: const Key('bulk-delete'),
+            onPressed: _bulkDeletePhotos,
+            icon: const Icon(Icons.delete_outline),
+            label: const Text('Delete'),
+          ),
+          TextButton(
+            key: const Key('bulk-cancel'),
+            onPressed: _clearPhotoSelection,
+            child: const Text('Cancel'),
           ),
         ],
       ),
     ),
   );
+
+  Widget _buildPhotoCard(LocalPhoto photo, double width) {
+    final title = _photoTitle(photo);
+    final selecting = _selectedPhotoIds.isNotEmpty;
+    final selected = _selectedPhotoIds.contains(photo.id);
+    final theme = Theme.of(context);
+    return SizedBox(
+      width: width,
+      child: Card.outlined(
+        key: Key('photo-${photo.id}'),
+        clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(12),
+          side: BorderSide(
+            color: selected ? theme.colorScheme.primary : theme.dividerColor,
+            width: selected ? 2 : 1,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Semantics(
+              button: true,
+              selected: selected,
+              label: selecting
+                  ? (selected ? 'Deselect photo $title' : 'Select photo $title')
+                  : 'Open photo $title',
+              child: InkWell(
+                onTap: selecting
+                    ? () => _toggleSelectPhoto(photo)
+                    : () => _openPhoto(photo),
+                onLongPress: () => _toggleSelectPhoto(photo),
+                child: SizedBox(
+                  width: double.infinity,
+                  height: _grid ? 150 : 110,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      Image.file(
+                        File(photo.filePath),
+                        fit: BoxFit.cover,
+                        cacheWidth: 480,
+                        errorBuilder: (_, _, _) =>
+                            const Center(child: Text('Photo unavailable')),
+                      ),
+                      if (selecting)
+                        Positioned(
+                          top: 4,
+                          left: 4,
+                          child: Icon(
+                            selected
+                                ? Icons.check_circle
+                                : Icons.radio_button_unchecked,
+                            color: theme.colorScheme.primary,
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Row(
+                children: [
+                  const Icon(Icons.photo_outlined, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  PopupMenuButton<String>(
+                    tooltip: 'Photo options',
+                    onSelected: (value) {
+                      if (value == 'open') _openPhoto(photo);
+                      if (value == 'organize') _organizePhoto(photo);
+                      if (value == 'select') _toggleSelectPhoto(photo);
+                      if (value == 'delete') _deletePhoto(photo);
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: 'open', child: Text('Open')),
+                      PopupMenuItem(
+                        value: 'organize',
+                        child: Text('Folder & name'),
+                      ),
+                      PopupMenuItem(value: 'select', child: Text('Select')),
+                      PopupMenuItem(
+                        value: 'delete',
+                        child: Text('Move to Bin'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Future<void> _copy(LocalItem item) async {
     await Clipboard.setData(ClipboardData(text: item.body));
@@ -1354,41 +1929,13 @@ class _InboxPanelState extends State<InboxPanel> {
     }
   }
 
-  Future<void> _createTaskFromItem(LocalItem item) async {
-    final repository = _repository;
-    if (repository is! LocalItemRepository) return;
-    final lines = item.body.trim().split('\n');
-    final title = lines.first.trim();
-    try {
-      await repository.createTask(
-        title: title.length > 200 ? title.substring(0, 200) : title,
-        details: lines.length > 1 ? lines.skip(1).join('\n').trim() : '',
-        sourceItemId: item.id,
-      );
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Task saved on this device. Task sync is not available yet.',
-            ),
-          ),
-        );
-        widget.openTasks?.call();
-      }
-    } catch (_) {
-      if (mounted) {
-        setState(() => _error = 'Could not create a task from this note.');
-      }
-    }
-  }
-
   Future<void> _delete(LocalItem item) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
         title: const Text('Move note to Recycle Bin?'),
-        content: const Text(
-          'The note will be removed from paired devices after sync. A recovery copy stays only on this device for 30 days.',
+        content: Text(
+          'The note will be removed from paired devices after sync. A recovery copy stays only on this device ${LocalItemRepository.binRetentionLabel}.',
         ),
         actions: [
           TextButton(
@@ -2220,7 +2767,6 @@ class _InboxPanelState extends State<InboxPanel> {
                                 if (action == 'edit') _openEditor(item);
                                 if (action == 'copy') _copy(item);
                                 if (action == 'pin') _pin(item);
-                                if (action == 'task') _createTaskFromItem(item);
                                 if (action == 'organize') _organize(item);
                                 if (action == 'web' &&
                                     widget.viewInBrowser != null) {
@@ -2248,10 +2794,6 @@ class _InboxPanelState extends State<InboxPanel> {
                                 PopupMenuItem(
                                   value: 'pin',
                                   child: Text(item.isPinned ? 'Unpin' : 'Pin'),
-                                ),
-                                const PopupMenuItem(
-                                  value: 'task',
-                                  child: Text('Make task'),
                                 ),
                                 if (_repository is LocalItemRepository)
                                   const PopupMenuItem(
@@ -2791,16 +3333,21 @@ class _InboxPanelState extends State<InboxPanel> {
       }
     }
     final filteredItems = _items.where(_matchesCategory).toList();
-    final standalonePhotos = widget.todoMode || _category != _NoteCategory.all
+    final showsStandalonePhotos =
+        !widget.todoMode &&
+        (_category == _NoteCategory.all || _category == _NoteCategory.photos);
+    final standalonePhotos = !showsStandalonePhotos
         ? const <LocalPhoto>[]
-        : _photos
-              .where(
-                (p) => p.noteId == null && !_isFolderRecordLocked(p.folderId),
-              )
-              .toList(growable: false);
+        : _arrangePhotos(
+            _photos
+                .where(
+                  (p) => p.noteId == null && !_isFolderRecordLocked(p.folderId),
+                )
+                .toList(),
+          );
     final compactBottomPadding = _shellManaged ? 88.0 : 108.0;
 
-    return Stack(
+    final content = Stack(
       children: [
         Center(
           child: ConstrainedBox(
@@ -2808,6 +3355,14 @@ class _InboxPanelState extends State<InboxPanel> {
             child: ListView(
               padding: EdgeInsets.fromLTRB(20, 18, 20, compactBottomPadding),
               children: [
+                if (_selectedPhotoIds.isNotEmpty) ...[
+                  _buildSelectionBar(theme),
+                  const SizedBox(height: 12),
+                ] else if (showsStandalonePhotos &&
+                    _photos.any((p) => p.noteId == null)) ...[
+                  _buildPhotoToolbar(theme),
+                  const SizedBox(height: 8),
+                ],
                 if (widget.todoMode && _shellManaged)
                   _buildFolderTopicHierarchyBar(theme),
                 if (_shellManaged && !widget.todoMode) ...[
@@ -2815,26 +3370,15 @@ class _InboxPanelState extends State<InboxPanel> {
                     spacing: 8,
                     runSpacing: 8,
                     children: [
-                      if (_canCaptureImage) ...[
+                      if (_canCaptureImage)
                         FilledButton.icon(
-                          key: const Key('scan-document'),
-                          onPressed: _repository == null || _capturing
-                              ? null
-                              : () => _captureImage(mode: 'scan'),
-                          icon: const Icon(Icons.document_scanner_outlined),
-                          label: Text(
-                            _capturing ? 'Scanning…' : 'Scan document',
-                          ),
-                        ),
-                        OutlinedButton.icon(
                           key: const Key('take-photo'),
                           onPressed: _repository == null || _capturing
                               ? null
-                              : () => _captureImage(mode: 'photo'),
+                              : _takePhoto,
                           icon: const Icon(Icons.camera_alt_outlined),
-                          label: const Text('Take photo'),
+                          label: Text(_capturing ? 'Saving…' : 'Take photo'),
                         ),
-                      ],
                       TextButton.icon(
                         key: const Key('open-files-shell'),
                         onPressed: _repository == null ? null : _openFiles,
@@ -3014,12 +3558,12 @@ class _InboxPanelState extends State<InboxPanel> {
                           key: const Key('capture-image'),
                           onPressed: _repository == null || _capturing
                               ? null
-                              : _captureImage,
+                              : _takePhoto,
                           avatar: const Icon(
                             Icons.camera_alt_outlined,
                             size: 17,
                           ),
-                          label: Text(_capturing ? 'Checking…' : 'Camera'),
+                          label: Text(_capturing ? 'Saving…' : 'Camera'),
                         ),
                     ],
                   ),
@@ -3103,7 +3647,7 @@ class _InboxPanelState extends State<InboxPanel> {
                               : widget.todoMode
                               ? 'No to-do lists yet. Tap New To-Do to create one.'
                               : _category == _NoteCategory.photos
-                              ? 'No notes with photos yet. Open any note and tap Attach photo (private photos are excluded).'
+                              ? 'No photos yet. Use Take photo or Open files, or attach a photo inside a note. Photos in private folders stay hidden here.'
                               : _category != _NoteCategory.all
                               ? 'No notes in this filter.'
                               : _shellManaged
@@ -3250,12 +3794,28 @@ class _InboxPanelState extends State<InboxPanel> {
                         children: [
                           for (final item in filteredItems)
                             _buildNoteCard(item, width, theme),
-                          for (final photo in standalonePhotos)
+                          for (final photo in standalonePhotos.take(
+                            _visiblePhotos,
+                          ))
                             _buildPhotoCard(photo, width),
                         ],
                       );
                     },
                   ),
+                  if (standalonePhotos.length > _visiblePhotos)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: Center(
+                        child: OutlinedButton(
+                          key: const Key('show-more-photos'),
+                          onPressed: () =>
+                              setState(() => _visiblePhotos += _photoPage),
+                          child: Text(
+                            'Show more photos (${standalonePhotos.length - _visiblePhotos} more)',
+                          ),
+                        ),
+                      ),
+                    ),
                   if (_items.length == 100)
                     const Padding(
                       padding: EdgeInsets.all(16),
@@ -3271,6 +3831,26 @@ class _InboxPanelState extends State<InboxPanel> {
         ),
         if (!_shellManaged) _buildFloatingCaptureCapsule(theme),
       ],
+    );
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.windows ||
+        widget.todoMode) {
+      return content;
+    }
+    // Windows: drop pictures anywhere on the notes area to import them.
+    return DropTarget(
+      onDragDone: (details) => _importDropped(details.files),
+      onDragEntered: (_) => setState(() => _dropping = true),
+      onDragExited: (_) => setState(() => _dropping = false),
+      child: DecoratedBox(
+        position: DecorationPosition.foreground,
+        decoration: BoxDecoration(
+          border: _dropping
+              ? Border.all(color: theme.colorScheme.primary, width: 3)
+              : null,
+        ),
+        child: content,
+      ),
     );
   }
 }
@@ -3456,3 +4036,7 @@ class _FolderPasscodeDialogState extends State<_FolderPasscodeDialog> {
     );
   }
 }
+
+enum _PhotoSort { newest, oldest, name }
+
+enum _PhotoFilter { all, unnamed, recent }

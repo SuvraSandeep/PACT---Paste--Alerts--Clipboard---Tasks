@@ -1573,9 +1573,9 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
     final library =
         '$totalCount ${totalCount == 1 ? 'note' : 'notes'} and $photos ${photos == 1 ? 'photo' : 'photos'} match';
     if (received == 0 && sent == 0) {
-      return 'Verified · $library. Tasks and Bin recovery copies stay local.';
+      return 'Verified · $library. Bin recovery copies stay local.';
     }
-    return 'Verified · Received $received, sent $sent notes · $library. Tasks and Bin recovery copies stay local.';
+    return 'Verified · Received $received, sent $sent notes · $library. Bin recovery copies stay local.';
   }
 
   String _friendlySyncError(Object error) {
@@ -2863,7 +2863,7 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
                     ),
                   ),
                   Text(
-                    'Tasks, Recycle Bin, locked private folders, and photo files never leave this device.',
+                    'The Recycle Bin, locked private folders, and photo files never leave this device.',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -3741,7 +3741,7 @@ class _LanDiagnosticPanelState extends State<LanDiagnosticPanel>
             ],
             const SizedBox(height: 18),
             const Text(
-              'Notes and photos sync with your own devices. Recycle Bin copies, tasks, and reminders stay on this device.',
+              'Notes and photos sync with your own devices. Recycle Bin copies stay on this device.',
               textAlign: TextAlign.center,
             ),
           ],

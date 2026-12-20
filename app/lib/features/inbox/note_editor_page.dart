@@ -1227,16 +1227,26 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
       }
       return existingTopicIds;
     }
-    final topicsInFolder = await repo.listCollections(
-      'topic',
-      parentFolderId: folderId,
-    );
+    // Topic names are unique across all folders.
+    final allTopics = await repo.listCollections('topic');
     PactCollection? match;
-    for (final topic in topicsInFolder) {
+    for (final topic in allTopics) {
       if (topic.name.trim().toLowerCase() == clean.toLowerCase()) {
         match = topic;
         break;
       }
+    }
+    if (match != null &&
+        (match.parentFolderId ?? LocalItemRepository.inboxFolderId) !=
+            folderId) {
+      throw _TopicNameConflict(
+        'The topic "${match.name}" already exists in another folder. Topic names are unique, so pick a different name or move the note to that folder.',
+      );
+    }
+    if (match != null && (await repo.photoNamedTopicIds()).contains(match.id)) {
+      throw _TopicNameConflict(
+        'The topic "${match.name}" is the name of a photo. Pick a different topic for this note.',
+      );
     }
     match ??= await repo.createCollection(
       'topic',
@@ -1360,6 +1370,12 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
       }
     } on ArgumentError catch (error) {
       if (mounted) setState(() => _error = error.message.toString());
+    } on _TopicNameConflict catch (error) {
+      if (mounted) {
+        setState(
+          () => _error = '${error.message} Your changes are still here.',
+        );
+      }
     } catch (_) {
       if (mounted) {
         setState(() => _error = 'Could not save. Your changes are still here.');
@@ -3279,4 +3295,11 @@ class _AttachmentThumbCard extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A topic name that cannot be used for this note.
+class _TopicNameConflict implements Exception {
+  const _TopicNameConflict(this.message);
+
+  final String message;
 }

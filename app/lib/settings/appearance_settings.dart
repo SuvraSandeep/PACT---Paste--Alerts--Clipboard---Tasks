@@ -4,9 +4,14 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
+import '../data/local_item_repository.dart';
+
 enum PactTheme { system, light, dark, neon, forest, sunset, cyberpunk }
 
 enum PactTextAlignment { left, center, right }
+
+/// Scripts the on-device text scanner can read. Latin is always available.
+enum PactOcrScript { latin, devanagari, chinese, japanese, korean }
 
 class AppearanceSettings {
   const AppearanceSettings({
@@ -16,6 +21,11 @@ class AppearanceSettings {
     this.wordWrap = true,
     this.showLineNumbers = true,
     this.tourSeen = false,
+    this.autoScanPhotos = false,
+    this.ocrScript = PactOcrScript.latin,
+    this.binDays = 30,
+    this.seriousMode = false,
+    this.aboutSounds = false,
   });
 
   final PactTheme theme;
@@ -24,6 +34,11 @@ class AppearanceSettings {
   final bool wordWrap;
   final bool showLineNumbers;
   final bool tourSeen;
+  final bool autoScanPhotos;
+  final PactOcrScript ocrScript;
+  final int binDays;
+  final bool seriousMode;
+  final bool aboutSounds;
 
   AppearanceSettings copyWith({
     PactTheme? theme,
@@ -32,6 +47,11 @@ class AppearanceSettings {
     bool? wordWrap,
     bool? showLineNumbers,
     bool? tourSeen,
+    bool? autoScanPhotos,
+    PactOcrScript? ocrScript,
+    int? binDays,
+    bool? seriousMode,
+    bool? aboutSounds,
   }) => AppearanceSettings(
     theme: theme ?? this.theme,
     alignment: alignment ?? this.alignment,
@@ -39,6 +59,11 @@ class AppearanceSettings {
     wordWrap: wordWrap ?? this.wordWrap,
     showLineNumbers: showLineNumbers ?? this.showLineNumbers,
     tourSeen: tourSeen ?? this.tourSeen,
+    autoScanPhotos: autoScanPhotos ?? this.autoScanPhotos,
+    ocrScript: ocrScript ?? this.ocrScript,
+    binDays: binDays ?? this.binDays,
+    seriousMode: seriousMode ?? this.seriousMode,
+    aboutSounds: aboutSounds ?? this.aboutSounds,
   );
 
   Map<String, String> toJson() => {
@@ -48,6 +73,11 @@ class AppearanceSettings {
     'wordWrap': wordWrap.toString(),
     'showLineNumbers': showLineNumbers.toString(),
     'tourSeen': tourSeen.toString(),
+    'autoScanPhotos': autoScanPhotos.toString(),
+    'ocrScript': ocrScript.name,
+    'binDays': binDays.toString(),
+    'seriousMode': seriousMode.toString(),
+    'aboutSounds': aboutSounds.toString(),
   };
 
   factory AppearanceSettings.fromJson(Map<String, dynamic> json) =>
@@ -64,6 +94,23 @@ class AppearanceSettings {
         wordWrap: json['wordWrap'] != 'false',
         showLineNumbers: json['showLineNumbers'] != 'false',
         tourSeen: json['tourSeen'] == 'true',
+        autoScanPhotos: json['autoScanPhotos'] == 'true',
+        ocrScript: PactOcrScript.values.firstWhere(
+          (value) => value.name == json['ocrScript'],
+          orElse: () => PactOcrScript.latin,
+        ),
+        binDays:
+            const [
+              7,
+              30,
+              90,
+              365,
+              3650,
+            ].contains(int.tryParse('${json['binDays']}'))
+            ? int.parse('${json['binDays']}')
+            : 30,
+        seriousMode: json['seriousMode'] == 'true',
+        aboutSounds: json['aboutSounds'] == 'true',
       );
 }
 
@@ -129,6 +176,7 @@ class AppearanceController extends ChangeNotifier {
     final task = () async {
       try {
         settings = await store.load();
+        _applyRetention();
         error = null;
       } catch (_) {
         error = 'Could not load appearance settings. Defaults are in use.';
@@ -150,6 +198,22 @@ class AppearanceController extends ChangeNotifier {
       _enqueue((current) => current.copyWith(wordWrap: value));
   Future<void> setShowLineNumbers(bool value) =>
       _enqueue((current) => current.copyWith(showLineNumbers: value));
+  Future<void> setAutoScanPhotos(bool value) =>
+      _enqueue((current) => current.copyWith(autoScanPhotos: value));
+  Future<void> setOcrScript(PactOcrScript value) =>
+      _enqueue((current) => current.copyWith(ocrScript: value));
+  Future<void> setBinDays(int value) =>
+      _enqueue((current) => current.copyWith(binDays: value));
+  Future<void> setSeriousMode(bool value) =>
+      _enqueue((current) => current.copyWith(seriousMode: value));
+  Future<void> setAboutSounds(bool value) =>
+      _enqueue((current) => current.copyWith(aboutSounds: value));
+
+  /// The Recycle Bin keeps recovery copies for the chosen number of days.
+  void _applyRetention() {
+    LocalItemRepository.binRetention = Duration(days: settings.binDays);
+  }
+
   Future<void> markTourSeen() =>
       _enqueue((current) => current.copyWith(tourSeen: true));
 
@@ -160,6 +224,7 @@ class AppearanceController extends ChangeNotifier {
       final next = change(settings);
       await store.save(next);
       settings = next;
+      _applyRetention();
       error = null;
       if (!_disposed) notifyListeners();
     });

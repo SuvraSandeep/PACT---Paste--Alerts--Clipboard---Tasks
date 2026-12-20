@@ -935,6 +935,14 @@ class NoiseLanNode {
     }
   }
 
+  /// True after the last photo sync with a peer whose manifest has no photo
+  /// versions, meaning that device runs an older PACT build.
+  bool lastPeerNeedsUpdate = false;
+
+  static bool _lacksVersions(Object? raw) =>
+      raw is List &&
+      raw.any((entry) => entry is Map && !entry.containsKey('updated_at'));
+
   static List<Map<String, Object?>> _photoEntries(Object? raw) {
     if (raw is! List || raw.length > LocalItemRepository.maxPhotoRecords) {
       throw const FormatException('Invalid photo inventory.');
@@ -954,12 +962,16 @@ class NoiseLanNode {
       final id = entry['id'] as String;
       if (entry['deleted_at'] != null) {
         await repository.applyRemotePhotoTombstone(entry);
-      } else if (!await repository.isPhotoTombstoned(id) &&
-          !await repository.hasVerifiedPhoto(
-            id,
-            entry['sha256_hex'] as String,
-          )) {
+      } else if (await repository.isPhotoTombstoned(id)) {
+        continue;
+      } else if (!await repository.hasVerifiedPhoto(
+        id,
+        entry['sha256_hex'] as String,
+      )) {
         missing.add(id);
+      } else {
+        // The photo is already here; copy newer folder/topic changes.
+        await repository.applyRemotePhotoMetadata(entry);
       }
     }
     return missing;
@@ -1073,6 +1085,7 @@ class NoiseLanNode {
           }
           return;
         }
+        lastPeerNeedsUpdate = _lacksVersions(response['manifest']);
         final remote = _photoEntries(response['manifest']);
         final need = await _missingPhotos(remote);
         await _write(stream, {'need': need});
@@ -1122,6 +1135,7 @@ class NoiseLanNode {
       if (request['version'] != 1) {
         throw const FormatException('Update both PACT apps to sync photos.');
       }
+      lastPeerNeedsUpdate = _lacksVersions(request['manifest']);
       final remote = _photoEntries(request['manifest']);
       final need = await _missingPhotos(remote);
       final own = await repository.photoManifest();
@@ -1182,7 +1196,11 @@ class NoiseLanNode {
           remote['digest'] != local.digest ||
           remote['photo_count'] != localPhotos.count ||
           remote['photo_digest'] != localPhotos.digest) {
-        throw StateError('Notes or photos differ between devices. Retry sync.');
+        throw StateError(
+          lastPeerNeedsUpdate
+              ? 'The other device runs an older PACT version, so photo folder and name changes cannot match yet. Update both devices to the same version, then sync again.'
+              : 'Notes or photos differ between devices. Retry sync.',
+        );
       }
       await _write(stream, {
         'version': 3,

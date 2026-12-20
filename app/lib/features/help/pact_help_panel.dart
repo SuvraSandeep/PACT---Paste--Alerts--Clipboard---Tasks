@@ -4,7 +4,6 @@ enum PactGuideTopic {
   notes,
   todo,
   photos,
-  tasks,
   bin,
   devices,
   web,
@@ -18,7 +17,6 @@ extension PactGuideTopicText on PactGuideTopic {
     PactGuideTopic.notes => 'Notes and folders',
     PactGuideTopic.todo => 'To-Do',
     PactGuideTopic.photos => 'Photos',
-    PactGuideTopic.tasks => 'Tasks',
     PactGuideTopic.bin => 'Recycle Bin',
     PactGuideTopic.devices => 'Connect your devices',
     PactGuideTopic.web => 'PACT Web',
@@ -31,7 +29,6 @@ extension PactGuideTopicText on PactGuideTopic {
     PactGuideTopic.notes => Icons.note_alt_outlined,
     PactGuideTopic.todo => Icons.checklist,
     PactGuideTopic.photos => Icons.photo_outlined,
-    PactGuideTopic.tasks => Icons.task_alt,
     PactGuideTopic.bin => Icons.delete_outline,
     PactGuideTopic.devices => Icons.devices,
     PactGuideTopic.web => Icons.public,
@@ -45,7 +42,6 @@ extension PactGuideTopicText on PactGuideTopic {
     PactGuideTopic.todo => 'For lists that deserve a satisfying tap.',
     PactGuideTopic.photos =>
       'Pictures, because words occasionally take a day off.',
-    PactGuideTopic.tasks => 'Keep the small obligations in their own lane.',
     PactGuideTopic.bin => 'A second chance for your overconfident Delete tap.',
     PactGuideTopic.devices =>
       'Two screens. One Wi-Fi. The dramatic safety code is there for a reason.',
@@ -60,9 +56,8 @@ extension PactGuideTopicText on PactGuideTopic {
   String get howTo => switch (this) {
     PactGuideTopic.notes => 'Tap New Note, give it a name, type in the full-screen editor, then save. Open Folders in the sidebar or phone menu, then open a folder to see its Topics. Both start folded up; your notes have not vanished. Search finds them later. Open files imports an editable .txt copy. Your original file is not silently rewritten.',
     PactGuideTopic.todo => 'Open To-Do, tap New To-Do, and put each item on its own line. Tap a checkbox to mark a line done. Notes and To-Do stay separate, because even this app needs boundaries.',
-    PactGuideTopic.photos => 'On Android, tap Camera to take a photo or scan a document. Review the crop and editable detected text, then choose photo, text, both, or discard. Windows uses Open files for photo import. OCR can misread things, so give it a look before saving. Photos stay here until you explicitly sync supported items. Videos are sitting this round out.',
-    PactGuideTopic.tasks => 'Open Tasks to keep device-local reminders. A reminder is not a legally binding promise from your phone; check the app and your device notification settings.',
-    PactGuideTopic.bin => 'Deleted items can be recovered here for 30 days. The Bin does not sync. After 30 days, recovery copies are removed; the app cannot negotiate with time.',
+    PactGuideTopic.photos => 'On Android, tap Take photo, or use Open files on Android and Windows to import one. Photos are saved as notes in a folder. Tap a photo to open it, then use Organize to change its folder and name (the name is its topic; topic names are unique across all folders, and each photo name belongs to that photo alone), Scan for text to copy the words, save them as a note or keep them so search finds the photo, Find page to straighten a document, Enhance, Rotate or Crop to improve it (Undo is offered), Save a copy (optionally without location details), or Delete to move it to the Recycle Bin. Swipe to see the next photo. Press and hold photos to select several and move, rename, save as one PDF or delete them together (Undo is offered). Find similar shows near-duplicates. Settings has automatic text reading, the text script, Bin keep time and one encrypted backup for notes and photos (up to 200 MB). Share or save sends a copy through the system share sheet or a file, with an option to remove location details. Find page lets you drag the corners if it misses the page. On Windows you can also drop pictures onto the window. Text scanning needs Android and can misread things, so check the result. Photos stay here until you explicitly sync supported items. Videos are sitting this round out.',
+    PactGuideTopic.bin => 'Deleted items can be recovered here for 30 days unless you pick another time in Settings. The Bin does not sync. When the time is up, recovery copies are removed; the app cannot negotiate with time.',
     PactGuideTopic.devices => 'Put both PACT devices on the same reachable Wi-Fi or hotspot. On one, tap Show code on this device. On the other, tap Find my device. Choose its name, enter the six-character short code shown on the first device, then compare all 12 safety-code digits and confirm on both. Tap Sync and verify and check the result. If search fails, paste the full pairing link or use the address under Connection help.',
     PactGuideTopic.web => 'Open PACT Web in the browser. In PACT on your phone, open Devices → Browser access and enter the browser code or QR URL. Compare the safety code, choose a folder and access level, then approve. Disconnect when finished. The browser needs internet; this path is still a preview.',
     PactGuideTopic.people => 'Use Devices → Share with a person. Compare the safety code before pairing. People do not receive your full-device sync: choose each note to share, verify receipt, and revoke access when done.',

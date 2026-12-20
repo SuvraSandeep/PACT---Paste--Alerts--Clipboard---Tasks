@@ -1,5 +1,7 @@
 # Releases and installation
 
+> **v16.3.0 experimental preview (20 December 2026):** [Public downloads](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v16.3.0-preview.1) include an original-key-signed Android APK and an unsigned Windows ZIP. See [v16.3 release notes](../ops/release/V16_3_PREVIEW.md). Physical device and Store certification checks remain open. Older instructions below refer to earlier releases.
+
 The newest candidate is **v16.2.0-preview.1**, an **experimental Android prerelease** with physical camera/update acceptance pending. The prior [v16.0.1 preview](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v16.0.1-preview.1) remains archived with its unsigned Windows ZIP. [Older releases](RELEASE_HISTORY.md) are retained as archives.
 
 ## Android

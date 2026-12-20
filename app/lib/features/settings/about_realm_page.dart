@@ -5,6 +5,11 @@ import 'dart:math' as math;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../data/local_item_repository.dart';
+import '../../settings/appearance_settings.dart';
+import '../../settings/pact_achievements.dart';
+import 'about_extras.dart';
+import 'about_fun.dart';
 import 'arcade_commentary.dart';
 
 enum _StoryMode { pain, pact }
@@ -22,7 +27,20 @@ enum _SnakeSpeed {
 }
 
 class AboutRealmPage extends StatefulWidget {
-  const AboutRealmPage({super.key});
+  const AboutRealmPage({
+    super.key,
+    this.appearance,
+    this.openRepository,
+    this.now,
+  });
+
+  /// Clock for seasonal surprises. Tests pass a fixed date.
+  final DateTime Function()? now;
+
+  /// Holds the Serious mode switch. Without it, Serious mode lasts for this
+  /// visit only.
+  final AppearanceController? appearance;
+  final Future<ItemStore> Function()? openRepository;
 
   @override
   State<AboutRealmPage> createState() => _AboutRealmPageState();
@@ -95,6 +113,11 @@ class _AboutRealmPageState extends State<AboutRealmPage>
     (minSec: 21, text: 'Software design is an art. Blink twice.'),
     (minSec: 30, text: 'Still here? Go drink water, human.'),
     (minSec: 45, text: 'Certified Spec Goblin status: Active.'),
+    (minSec: 60, text: 'Still here? Settings are two taps away.'),
+    (
+      minSec: 120,
+      text: 'Two minutes on an About page. This is now a relationship.',
+    ),
   ];
 
   static const List<_MajorVersionInfo> _majorVersions = [
@@ -134,7 +157,7 @@ class _AboutRealmPageState extends State<AboutRealmPage>
         ),
         (
           'PRIVACY-BY-DEFAULT',
-          'Read-only browser access with optional Copy toggle; Tasks, Recycle Bin, locked private folders, and photo files never leave this device.',
+          'Read-only browser access with optional Copy toggle; The Recycle Bin, locked private folders, and photo files never leave this device.',
         ),
       ],
     ),
@@ -194,7 +217,7 @@ class _AboutRealmPageState extends State<AboutRealmPage>
         ),
         (
           'PREVIEW LIMIT',
-          'Web QR sessions and large-file transfer are still planned. Local Bin and Tasks do not sync.',
+          'Web QR sessions and large-file transfer are still planned. The local Bin does not sync.',
         ),
       ],
     ),
@@ -231,7 +254,7 @@ class _AboutRealmPageState extends State<AboutRealmPage>
         ),
         (
           '+ SYNC',
-          'Either paired device can sync and verify active text notes. Tasks and the device-local Recycle Bin do not sync.',
+          'Either paired device can sync and verify active text notes. The device-local Recycle Bin does not sync.',
         ),
       ],
     ),
@@ -243,7 +266,7 @@ class _AboutRealmPageState extends State<AboutRealmPage>
       items: [
         (
           '+ TASKS',
-          'Create, edit, complete, and restore local tasks, or convert any note with Make task (schema v7). Task sync and reminders remain planned.',
+          'Create, edit, complete, and restore local tasks, or convert any note with Make task (schema v7). The Tasks section was removed in v16.3.',
         ),
         (
           '+ ARCADE',
@@ -406,13 +429,177 @@ class _AboutRealmPageState extends State<AboutRealmPage>
   String? _activeAchievement;
   final Set<String> _unlockedAchievements = <String>{};
   final Set<String> _expandedVersions = {'v15'};
+  bool _localSerious = false;
+  bool _localSounds = false;
+  int _forbiddenPresses = 0;
+  bool _flipped = false;
+  bool _retro = false;
+  String? _narrator;
+  Orientation? _orientation;
+  int? _pointerId;
+  Offset _pointerStart = Offset.zero;
+  DateTime _pointerAt = DateTime.now();
+  final KonamiTracker _konami = KonamiTracker();
+  final FocusNode _pageFocus = FocusNode();
+
+  static const _appVersion = '16.3.0';
+
+  DateTime get _today => widget.now?.call() ?? DateTime.now();
+
+  bool get _sounds => widget.appearance?.settings.aboutSounds ?? _localSounds;
+
+  Future<void> _setSounds(bool value) async {
+    final appearance = widget.appearance;
+    if (appearance == null) {
+      setState(() => _localSounds = value);
+      return;
+    }
+    try {
+      await appearance.setAboutSounds(value);
+      if (mounted) setState(() {});
+    } catch (_) {
+      if (mounted) setState(() => _localSounds = value);
+    }
+    aboutClick(value);
+  }
+
+  void _say(String line) {
+    if (_serious || !mounted || _narrator == line) return;
+    setState(() => _narrator = line);
+  }
+
+  Future<void> _greetVisit() async {
+    final visits = await PactAchievements.instance.countAboutVisit(_today);
+    if (visits >= 2) {
+      _say(
+        visits == 2
+            ? 'Back already? We should talk.'
+            : 'Visit number $visits today. The About page is flattered and slightly concerned.',
+      );
+    }
+  }
+
+  bool _onScroll(ScrollNotification notification) {
+    if (notification is ScrollUpdateNotification &&
+        (notification.scrollDelta ?? 0).abs() > 90) {
+      _say('Speed-reading the About page. Bold.');
+    }
+    return false;
+  }
+
+  void _onPointerDown(PointerDownEvent event) {
+    _pointerId = event.pointer;
+    _pointerStart = event.position;
+    _pointerAt = DateTime.now();
+  }
+
+  void _onPointerUp(PointerUpEvent event) {
+    if (_serious || event.pointer != _pointerId) return;
+    final token = _konami.gestureToken(
+      event.position - _pointerStart,
+      DateTime.now().difference(_pointerAt),
+    );
+    if (token != null && _konami.add(token)) _toggleRetro();
+  }
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent event) {
+    if (_serious || event is! KeyDownEvent) return KeyEventResult.ignored;
+    final token = _konami.keyToken(event.logicalKey);
+    if (token != null && _konami.add(token)) _toggleRetro();
+    return KeyEventResult.ignored;
+  }
+
+  void _toggleRetro() {
+    final next = !_retro;
+    setState(() => _retro = next);
+    aboutClick(_sounds);
+    if (next) {
+      unawaited(PactAchievements.instance.unlock(PactAchievement.konami));
+      _showToast(
+        'Konami code accepted. Welcome to 1986. Enter it again to leave.',
+      );
+    } else {
+      _showToast('Back to the present. Your notes never left.');
+    }
+  }
+
+  /// The forbidden button escalates: shake, then flip, then a fake countdown.
+  Future<void> _pressForbidden(BuildContext context) async {
+    if (_chaosMode) {
+      _toggleChaosMode(context);
+      return;
+    }
+    _forbiddenPresses++;
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    if (_forbiddenPresses == 1) {
+      _toggleChaosMode(context);
+      return;
+    }
+    if (_forbiddenPresses == 2) {
+      _showToast('Pressed it AGAIN? Fine. Have the world upside down.');
+      if (!reducedMotion) {
+        setState(() => _flipped = true);
+        await Future<void>.delayed(const Duration(seconds: 3));
+        if (mounted) setState(() => _flipped = false);
+      }
+      return;
+    }
+    _forbiddenPresses = 0;
+    await showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const _SelfDestructDialog(),
+    );
+  }
+
+  bool get _serious => widget.appearance?.settings.seriousMode ?? _localSerious;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final orientation = MediaQuery.orientationOf(context);
+    if (_orientation != null && orientation != _orientation && !_serious) {
+      // A rebuild follows this call, so no setState is needed here.
+      _narrator = orientation == Orientation.landscape
+          ? 'Ah, landscape. A person of culture.'
+          : 'Portrait again. Back to business.';
+    }
+    _orientation = orientation;
+  }
+
+  Future<void> _setSerious(bool value) async {
+    if (value) {
+      unawaited(PactAchievements.instance.unlock(PactAchievement.wentSerious));
+    }
+    if (value && _chaosMode) _toggleChaosMode(context);
+    if (value) {
+      _retro = false;
+      _narrator = null;
+    }
+    final appearance = widget.appearance;
+    if (appearance == null) {
+      setState(() => _localSerious = value);
+      return;
+    }
+    try {
+      await appearance.setSeriousMode(value);
+      if (mounted) setState(() {});
+    } catch (_) {
+      if (mounted) setState(() => _localSerious = value);
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    unawaited(PactAchievements.instance.unlock(PactAchievement.openedAbout));
+    unawaited(_greetVisit());
     _dwellTimer = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!mounted) return;
       setState(() => _dwellSeconds++);
+      if (_dwellSeconds == 180) {
+        _say('I’ve been up since the last build. Give me a second.');
+      }
     });
   }
 
@@ -421,6 +608,7 @@ class _AboutRealmPageState extends State<AboutRealmPage>
     _dwellTimer?.cancel();
     _achievementTimer?.cancel();
     _chaosController.dispose();
+    _pageFocus.dispose();
     super.dispose();
   }
 
@@ -445,18 +633,26 @@ class _AboutRealmPageState extends State<AboutRealmPage>
   void _tapMonolithCore() {
     setState(() {
       _coreTaps++;
-      if (_coreTaps >= 5) {
+    });
+    if (_coreTaps >= 7) {
+      setState(() {
         _truthLogOpen = true;
         _coreTaps = 0;
-      }
-    });
-    if (_truthLogOpen) {
+      });
       _unlockAchievement(
-        '5-TAP HACKER: Unlocked the secret Truth Log instead of sleeping.',
+        '7-TAP HACKER: Unlocked the secret Truth Log instead of sleeping.',
       );
-      _showToast('Truth Log unlocked!');
+      unawaited(PactAchievements.instance.unlock(PactAchievement.foundSecret));
+      unawaited(
+        Navigator.push<void>(
+          context,
+          MaterialPageRoute(builder: (_) => SecretRoomPage(serious: _serious)),
+        ),
+      );
+    } else if (_serious) {
+      return;
     } else {
-      final left = 5 - _coreTaps;
+      final left = 7 - _coreTaps;
       _showToast(
         'Monolith Core resonant ($left more tap${left == 1 ? '' : 's'})',
       );
@@ -556,185 +752,363 @@ class _AboutRealmPageState extends State<AboutRealmPage>
           ),
         ],
       ),
-      body: AnimatedBuilder(
-        animation: _chaosController,
-        builder: (context, child) {
-          final shakeVal = _chaosMode ? _chaosController.value : 0.0;
-          final dx = _chaosMode ? math.sin(shakeVal * math.pi * 2) * 3.5 : 0.0;
-          final dy = _chaosMode ? math.cos(shakeVal * math.pi * 3) * 2.5 : 0.0;
-          return Transform.translate(offset: Offset(dx, dy), child: child);
-        },
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1040),
-            child: ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                if (_chaosMode)
-                  Container(
-                    key: const Key('chaos-warning-banner'),
-                    margin: const EdgeInsets.only(bottom: 14),
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF3B0719),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: chaosBorder, width: 2),
+      body: _wrapBody(
+        context,
+        AnimatedBuilder(
+          animation: _chaosController,
+          builder: (context, child) {
+            final shakeVal = _chaosMode ? _chaosController.value : 0.0;
+            final dx = _chaosMode
+                ? math.sin(shakeVal * math.pi * 2) * 3.5
+                : 0.0;
+            final dy = _chaosMode
+                ? math.cos(shakeVal * math.pi * 3) * 2.5
+                : 0.0;
+            final tired =
+                !_serious &&
+                _dwellSeconds >= 180 &&
+                !MediaQuery.disableAnimationsOf(context);
+            return Transform.rotate(
+              angle: (_flipped ? math.pi : 0) + (tired ? 0.008 : 0),
+              child: Transform.translate(offset: Offset(dx, dy), child: child),
+            );
+          },
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1040),
+              child: ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  _buildSeriousSwitch(theme),
+                  const SizedBox(height: 12),
+                  if (_serious) ...[
+                    _buildTopCyberHeader(theme, isDark, primary, chaosBorder),
+                    const SizedBox(height: 16),
+                    YearInReviewCard(
+                      serious: true,
+                      openRepository: widget.openRepository,
                     ),
-                    child: Wrap(
-                      alignment: WrapAlignment.spaceBetween,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      spacing: 12,
-                      runSpacing: 10,
-                      children: [
-                        const Row(
-                          mainAxisSize: MainAxisSize.min,
+                    const SizedBox(height: 12),
+                    AboutExtras(
+                      serious: true,
+                      openRepository: widget.openRepository,
+                    ),
+                    const SizedBox(height: 12),
+                    const HowThisPageWasMade(
+                      version: _appVersion,
+                      serious: true,
+                    ),
+                    const SizedBox(height: 16),
+                  ] else ...[
+                    _buildNarrator(theme),
+                    if (isPactBirthday(_today)) ...[
+                      BugCarnivalBanner(now: _today),
+                      const SizedBox(height: 12),
+                    ],
+                    if (_chaosMode)
+                      Container(
+                        key: const Key('chaos-warning-banner'),
+                        margin: const EdgeInsets.only(bottom: 14),
+                        padding: const EdgeInsets.all(14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF3B0719),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: chaosBorder, width: 2),
+                        ),
+                        child: Wrap(
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          spacing: 12,
+                          runSpacing: 10,
                           children: [
-                            Icon(
-                              Icons.warning_amber_rounded,
-                              color: Color(0xFFFDA4AF),
+                            const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(
+                                  Icons.warning_amber_rounded,
+                                  color: Color(0xFFFDA4AF),
+                                ),
+                                SizedBox(width: 8),
+                                Flexible(
+                                  child: Text(
+                                    'EARTHQUAKE TRIGGERED — I LITERALLY SAID “DO NOT PRESS”. YOUR SQLITE NOTES ARE SAFE.',
+                                    style: TextStyle(
+                                      fontFamily: 'monospace',
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w700,
+                                      color: Color(0xFFFFE4E6),
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
-                            SizedBox(width: 8),
-                            Flexible(
-                              child: Text(
-                                'EARTHQUAKE TRIGGERED — I LITERALLY SAID “DO NOT PRESS”. YOUR SQLITE NOTES ARE SAFE.',
+                            FilledButton(
+                              onPressed: () =>
+                                  unawaited(_pressForbidden(context)),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: Colors.white,
+                                foregroundColor: Colors.black,
+                              ),
+                              child: const Text(
+                                'STOP SHAKING',
                                 style: TextStyle(
                                   fontFamily: 'monospace',
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: Color(0xFFFFE4E6),
+                                  fontWeight: FontWeight.w800,
                                 ),
                               ),
                             ),
                           ],
                         ),
-                        FilledButton(
-                          onPressed: () => _toggleChaosMode(context),
-                          style: FilledButton.styleFrom(
-                            backgroundColor: Colors.white,
-                            foregroundColor: Colors.black,
-                          ),
-                          child: const Text(
-                            'STOP SHAKING',
-                            style: TextStyle(
-                              fontFamily: 'monospace',
-                              fontWeight: FontWeight.w800,
-                            ),
+                      ),
+
+                    _buildTopCyberHeader(theme, isDark, primary, chaosBorder),
+                    const SizedBox(height: 16),
+
+                    if (_truthLogOpen) ...[
+                      _buildTruthLogBanner(theme),
+                      const SizedBox(height: 16),
+                    ],
+
+                    if (_activeAchievement != null) ...[
+                      Container(
+                        key: const Key('realm-achievement-banner'),
+                        margin: const EdgeInsets.only(bottom: 14),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFF59E0B)
+                              .withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: const Color(0xFFF59E0B)
+                                .withValues(alpha: 0.5),
                           ),
                         ),
-                      ],
+                        child: Row(
+                          children: [
+                            const Icon(
+                              Icons.emoji_events_outlined,
+                              color: Color(0xFFFBBF24),
+                              size: 18,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                _activeAchievement!,
+                                style: const TextStyle(
+                                  fontFamily: 'monospace',
+                                  fontSize: 12,
+                                  color: Color(0xFFFDE68A),
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+
+                    LayoutBuilder(
+                      builder: (context, constraints) {
+                        if (constraints.maxWidth >= 820) {
+                          return Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(
+                                flex: 7,
+                                child: _buildDossierCard(
+                                  theme,
+                                  isDark,
+                                  chaosBorder,
+                                ),
+                              ),
+                              const SizedBox(width: 16),
+                              Expanded(
+                                flex: 5,
+                                child: _buildWhatsappCard(
+                                  theme,
+                                  isDark,
+                                  chaosBorder,
+                                ),
+                              ),
+                            ],
+                          );
+                        }
+                        return Column(
+                          children: [
+                            _buildDossierCard(theme, isDark, chaosBorder),
+                            const SizedBox(height: 16),
+                            _buildWhatsappCard(theme, isDark, chaosBorder),
+                          ],
+                        );
+                      },
                     ),
-                  ),
+                    const SizedBox(height: 16),
 
-                _buildTopCyberHeader(theme, isDark, primary, chaosBorder),
-                const SizedBox(height: 16),
-
-                if (_truthLogOpen) ...[
-                  _buildTruthLogBanner(theme),
-                  const SizedBox(height: 16),
-                ],
-
-                if (_activeAchievement != null) ...[
-                  Container(
-                    key: const Key('realm-achievement-banner'),
-                    margin: const EdgeInsets.only(bottom: 14),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 10,
+                    YearInReviewCard(
+                      serious: false,
+                      openRepository: widget.openRepository,
                     ),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFFF59E0B).withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(
-                        color: const Color(0xFFF59E0B).withValues(alpha: 0.5),
+                    const SizedBox(height: 12),
+                    AboutExtras(
+                      serious: false,
+                      openRepository: widget.openRepository,
+                    ),
+                    const SizedBox(height: 12),
+                    SponsorSlot(
+                      autoRotate: !MediaQuery.disableAnimationsOf(context),
+                    ),
+                    const SizedBox(height: 12),
+                    const CommitteeChat(),
+                    const SizedBox(height: 12),
+                    const HowThisPageWasMade(version: _appVersion),
+                    const SizedBox(height: 16),
+                    _buildSoundSwitch(),
+                    const SizedBox(height: 12),
+
+                    _ArcadeRealmSection(
+                      onAchievement: _unlockAchievement,
+                      chaosMode: _chaosMode,
+                      sounds: _sounds,
+                    ),
+                    const SizedBox(height: 16),
+                    BugWhackGame(sounds: _sounds),
+                    const SizedBox(height: 12),
+                    GuessTheCommitGame(sounds: _sounds),
+                    const SizedBox(height: 12),
+                    SyncPongGame(sounds: _sounds),
+                    const SizedBox(height: 16),
+
+                    _buildVersionArchive(theme, isDark, primary, chaosBorder),
+                    const SizedBox(height: 20),
+
+                    Text(
+                      'End of About Realm. Now go write an actual note before your brain drops it.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontFamily: 'monospace',
+                        fontSize: 12,
+                        color: theme.colorScheme.onSurfaceVariant,
                       ),
                     ),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.emoji_events_outlined,
-                          color: Color(0xFFFBBF24),
-                          size: 18,
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            _activeAchievement!,
-                            style: const TextStyle(
-                              fontFamily: 'monospace',
-                              fontSize: 12,
-                              color: Color(0xFFFDE68A),
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                    const SizedBox(height: 12),
+                    FooterContract(sounds: _sounds),
+                    const SizedBox(height: 16),
+                  ],
                 ],
-
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    if (constraints.maxWidth >= 820) {
-                      return Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            flex: 7,
-                            child: _buildDossierCard(
-                              theme,
-                              isDark,
-                              chaosBorder,
-                            ),
-                          ),
-                          const SizedBox(width: 16),
-                          Expanded(
-                            flex: 5,
-                            child: _buildWhatsappCard(
-                              theme,
-                              isDark,
-                              chaosBorder,
-                            ),
-                          ),
-                        ],
-                      );
-                    }
-                    return Column(
-                      children: [
-                        _buildDossierCard(theme, isDark, chaosBorder),
-                        const SizedBox(height: 16),
-                        _buildWhatsappCard(theme, isDark, chaosBorder),
-                      ],
-                    );
-                  },
-                ),
-                const SizedBox(height: 16),
-
-                _ArcadeRealmSection(
-                  onAchievement: _unlockAchievement,
-                  chaosMode: _chaosMode,
-                ),
-                const SizedBox(height: 16),
-
-                _buildVersionArchive(theme, isDark, primary, chaosBorder),
-                const SizedBox(height: 20),
-
-                Text(
-                  'End of About Realm. Now go write an actual note before your brain drops it.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontFamily: 'monospace',
-                    fontSize: 12,
-                    color: theme.colorScheme.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: 16),
-              ],
+              ),
             ),
           ),
         ),
       ),
     );
   }
+
+  /// Keyboard and gesture listeners for the Konami code, the retro theme,
+  /// December snow, and the scroll-speed narrator.
+  Widget _wrapBody(BuildContext context, Widget content) {
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
+    final snowy = !_serious && _today.month == 12;
+    Widget body = NotificationListener<ScrollNotification>(
+      onNotification: _onScroll,
+      child: content,
+    );
+    if (snowy) {
+      body = Stack(
+        children: [
+          Positioned.fill(child: body),
+          Positioned.fill(child: SnowOverlay(animate: !reducedMotion)),
+        ],
+      );
+    }
+    if (_retro) {
+      final base = Theme.of(context);
+      const green = Color(0xFF33FF66);
+      body = Theme(
+        data: base.copyWith(
+          scaffoldBackgroundColor: Colors.black,
+          cardTheme: base.cardTheme.copyWith(color: const Color(0xFF020A02)),
+          colorScheme: base.colorScheme.copyWith(
+            primary: green,
+            onSurface: green,
+            onSurfaceVariant: const Color(0xFF1FCC4D),
+            surface: Colors.black,
+            surfaceContainerHighest: const Color(0xFF052A0C),
+          ),
+          textTheme: base.textTheme.apply(
+            fontFamily: 'monospace',
+            bodyColor: green,
+            displayColor: green,
+          ),
+        ),
+        child: ColoredBox(
+          key: const Key('about-retro'),
+          color: Colors.black,
+          child: DefaultTextStyle.merge(
+            style: const TextStyle(fontFamily: 'monospace', color: green),
+            child: body,
+          ),
+        ),
+      );
+    }
+    return Focus(
+      focusNode: _pageFocus,
+      autofocus: true,
+      onKeyEvent: _onKey,
+      child: Listener(
+        onPointerDown: _onPointerDown,
+        onPointerUp: _onPointerUp,
+        child: body,
+      ),
+    );
+  }
+
+  Widget _buildNarrator(ThemeData theme) {
+    final line = _narrator;
+    if (line == null) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: ExcludeSemantics(
+        child: Text(
+          '🎙 $line',
+          key: const Key('about-narrator'),
+          style: theme.textTheme.bodyMedium?.copyWith(
+            fontStyle: FontStyle.italic,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSoundSwitch() => Card.outlined(
+    child: SwitchListTile(
+      key: const Key('about-sounds'),
+      secondary: const Icon(Icons.volume_up_outlined),
+      title: const Text('Sounds on this page'),
+      subtitle: const Text(
+        'Small clicks for games and badges. Off by default.',
+      ),
+      value: _sounds,
+      onChanged: (value) => unawaited(_setSounds(value)),
+    ),
+  );
+
+  Widget _buildSeriousSwitch(ThemeData theme) => Card.outlined(
+    child: SwitchListTile(
+      key: const Key('about-serious-mode'),
+      secondary: const Icon(Icons.sentiment_neutral_outlined),
+      title: const Text('Serious mode'),
+      subtitle: Text(
+        _serious
+            ? 'Plain facts only. Turn off to bring the jokes back.'
+            : 'Turns off the jokes, games and animations on this page.',
+      ),
+      value: _serious,
+      onChanged: (value) => unawaited(_setSerious(value)),
+    ),
+  );
 
   Widget _buildTopCyberHeader(
     ThemeData theme,
@@ -800,7 +1174,9 @@ class _AboutRealmPageState extends State<AboutRealmPage>
                       ),
                       const SizedBox(height: 4),
                       Text(
-                        'Welcome to About. You’re one of ~4 humans who ever click this.',
+                        _serious
+                            ? 'Version 16.3. Local-first notes and photos for Android and Windows.'
+                            : 'Welcome to About. You’re one of ~4 humans who ever click this.',
                         style: TextStyle(
                           fontFamily: 'monospace',
                           fontSize: 12,
@@ -859,7 +1235,7 @@ class _AboutRealmPageState extends State<AboutRealmPage>
                 ),
                 OutlinedButton.icon(
                   key: const Key('do-not-press-btn'),
-                  onPressed: () => _toggleChaosMode(context),
+                  onPressed: () => unawaited(_pressForbidden(context)),
                   style: OutlinedButton.styleFrom(
                     foregroundColor: const Color(0xFFFB7185),
                     side: BorderSide(
@@ -883,6 +1259,7 @@ class _AboutRealmPageState extends State<AboutRealmPage>
               ],
             );
 
+            if (_serious) return identity;
             if (wide) {
               return Row(
                 children: [
@@ -919,7 +1296,7 @@ class _AboutRealmPageState extends State<AboutRealmPage>
           Row(
             children: [
               Flexible(
-                child: _monoChip('5-TAP // TRUTH LOG', const Color(0xFFE879F9)),
+                child: _monoChip('7-TAP // TRUTH LOG', const Color(0xFFE879F9)),
               ),
               const SizedBox(width: 8),
               IconButton(
@@ -1705,10 +2082,12 @@ class _ArcadeRealmSection extends StatefulWidget {
   const _ArcadeRealmSection({
     required this.onAchievement,
     required this.chaosMode,
+    this.sounds = false,
   });
 
   final ValueChanged<String> onAchievement;
   final bool chaosMode;
+  final bool sounds;
 
   @override
   State<_ArcadeRealmSection> createState() => _ArcadeRealmSectionState();
@@ -1958,10 +2337,17 @@ class _ArcadeRealmSectionState extends State<_ArcadeRealmSection> {
       final bodyToCheck = willEat
           ? _snake.sublist(1)
           : _snake.sublist(1, math.max(1, _snake.length - 1));
+      final rawX = _snake.first.x + _dir.x;
+      final rawY = _snake.first.y + _dir.y;
+      if (rawX != nx || rawY != ny) {
+        // Passing through a wall: a light bump on phones.
+        HapticFeedback.selectionClick();
+      }
       if (bodyToCheck.any((seg) => seg.x == nx && seg.y == ny)) {
         _snakeRunning = false;
         _snakeGameOver = true;
         _snakeTimer?.cancel();
+        HapticFeedback.heavyImpact();
         _snakeStatus = _snakeScore < 40
             ? 'Bit your own tail at $_snakeScore pts! Classic Nokia trauma.'
             : _snakeScore < 120
@@ -1975,12 +2361,10 @@ class _ArcadeRealmSectionState extends State<_ArcadeRealmSection> {
         final pts = _egg.golden ? 30 : 10;
         _snakeScore += pts;
         if (_snakeScore > _snakeBest) _snakeBest = _snakeScore;
-        _snakeStatus = ArcadeCommentary.commentForScore(
-          score: _snakeScore,
-          step: _snakeCommentStep++,
-          pointsAdded: pts,
-          golden: _egg.golden,
-        );
+        final meal = fakeNoteTitles[_snakeCommentStep % fakeNoteTitles.length];
+        _snakeStatus =
+            '${ArcadeCommentary.commentForScore(score: _snakeScore, step: _snakeCommentStep++, pointsAdded: pts, golden: _egg.golden)} Ate: “$meal”.';
+        aboutClick(widget.sounds);
         if (_snake.length == 8) {
           widget.onAchievement(
             'SQLITE SERPENT: Reached length 8 without hitting a single cloud.',
@@ -2779,4 +3163,51 @@ class _LaserPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(covariant _LaserPainter oldDelegate) => true;
+}
+
+/// The third press of DO NOT PRESS: a fake countdown that defuses itself.
+class _SelfDestructDialog extends StatefulWidget {
+  const _SelfDestructDialog();
+
+  @override
+  State<_SelfDestructDialog> createState() => _SelfDestructDialogState();
+}
+
+class _SelfDestructDialogState extends State<_SelfDestructDialog> {
+  int _left = 5;
+  Timer? _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      setState(() => _left--);
+      if (_left <= 0) _timer?.cancel();
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    key: const Key('self-destruct-dialog'),
+    title: Text(_left > 0 ? 'SELF-DESTRUCT IN $_left' : 'Just kidding.'),
+    content: Text(
+      _left > 0
+          ? 'You pressed it three times. There is no self-destruct. There never was.'
+          : 'Your notes are fine. They were always fine. Please stop pressing that.',
+    ),
+    actions: [
+      FilledButton(
+        key: const Key('self-destruct-close'),
+        onPressed: () => Navigator.pop(context),
+        child: Text(_left > 0 ? 'Abort' : 'I promise'),
+      ),
+    ],
+  );
 }

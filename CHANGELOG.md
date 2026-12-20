@@ -1,5 +1,6 @@
 # Changelog
 
+## v16.3.0-preview.1 — 20 December 2026`n`nExperimental public preview: photo organization, capture, enhancement, encrypted combined notes/photo backup and expanded About. The signed Android APK uses versionCode 42 and the existing PACT signing certificate; the Windows ZIP is unsigned. Local builds and Flutter analysis passed. Initial full Flutter suite: 152 passed, 6 failed. Physical acceptance and Store signing remain open.`n`n
 ## v16.0.1-preview.1 — 19 December 2026
 
 Experimental prerelease with a signed Android APK, unsigned Windows ZIP and curated source. PACT now expands to **Personal Archive & Collaboration Tool**; historical repository names retain the earlier expansion.

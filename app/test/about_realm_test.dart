@@ -143,12 +143,17 @@ void main() {
         alignment: 0.3,
       );
       await tester.pumpAndSettle();
-      for (var i = 0; i < 5; i++) {
+      for (var i = 0; i < 7; i++) {
         await tester.tap(find.byKey(const Key('about-monolith-core')));
         await tester.pump();
       }
-      expect(find.byKey(const Key('truth-log-banner')), findsOneWidget);
-      expect(find.byKey(const Key('realm-achievement-banner')), findsOneWidget);
+      await tester.pumpAndSettle();
+      // Seven taps open the hidden room; leaving it shows the Truth Log.
+      expect(find.byKey(const Key('secret-room')), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const Key('secret-room-leave')));
+      await tester.tap(find.byKey(const Key('secret-room-leave')));
+      await tester.pumpAndSettle();
+      expect(find.byType(AboutRealmPage), findsOneWidget);
 
       // DO NOT PRESS toggles chaos warning banner & stops cleanly
       await tester.tap(find.byKey(const Key('do-not-press-btn')));
