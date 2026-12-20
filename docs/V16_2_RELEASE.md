@@ -1,4 +1,4 @@
-# PACT v16.2.0 preview 1 — Android document capture
+# PACT v16.2.0 preview 1 — Android capture and Windows preview
 
 **Experimental preview. Physical-device acceptance is pending.**
 
@@ -16,4 +16,6 @@ Check that your saved notes remain. In Notes and Photos, find the three new acti
 
 The production-shell widget regression passed with all 15 widget tests; Flutter analysis and the locally signed release APK build passed. The uploaded private asset digest matched the local APK. Hosted private CI failed before runners were assigned and ran zero steps. Physical camera/OCR, update/data retention, and two-device sync acceptance remain unverified.
 
-No Windows binary is attached to this preview. The current Windows EXE and Store-identity MSIX compile but are unsigned. A locally self-signed EXE will not make protected PCs trust it. The free trusted distribution route is Microsoft Store certification of the MSIX; that submission is still pending. The older [v16.0.1 ZIP](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v16.0.1-preview.1) remains available as an explicitly unsigned experimental build.
+## Windows x64 preview
+
+Download `PACT-Windows-v16.2.0-preview.1-unsigned.zip`, extract the entire ZIP, and run `pact.exe` with the DLLs and `data/` beside it. This is a portable **unsigned** preview, not a trusted installer. Smart App Control or company policy may block it; do not weaken device security to run it. The ZIP contains the EXE and Flutter runtime assets; SHA-256: `1354a9bb1ae66ff9d1fd1048835aada58ff0504d280ff3cfc3f9bd0eacaf73e2`. A Store-identity MSIX is validated in a Microsoft Store draft but has not been certified or signed. Store certification signs the MSIX, not the raw GitHub EXE. Protected-PC Windows launch has not been verified. Android-only camera scanning and OCR are unavailable on Windows.

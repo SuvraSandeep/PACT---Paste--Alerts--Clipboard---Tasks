@@ -2,7 +2,7 @@
 
 PACT now has 27 public preview versions. **v16.0.1-preview.1 is the newest experimental prerelease.** The earlier 26 previews are archives; they are not validated update paths. Android signing, data migration and physical acceptance differ or remain unverified. Do not uninstall a current PACT app or clear its data to try an older build.
 
-The v16.0.1 release has a signed Android APK, unsigned Windows ZIP and SHA256SUMS.txt. Earlier releases retain their original assets. Each public tag has a curated source snapshot without private development history or signing material.
+The current v16.2 release and earlier v16.0.1 release each have a signed Android APK, an unsigned Windows ZIP and a checksum file. Earlier releases retain their original assets. Each public tag has a curated source snapshot without private development history or signing material.
 
 | Version | Original publication date | Status |
 | --- | --- | --- |

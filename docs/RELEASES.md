@@ -1,6 +1,6 @@
 # Releases and installation
 
-The newest candidate is **v16.2.0-preview.1**, an **experimental Android prerelease** with physical camera/update acceptance pending. The prior [v16.0.1 preview](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v16.0.1-preview.1) remains archived with its unsigned Windows ZIP. [Older releases](RELEASE_HISTORY.md) are retained as archives.
+The newest candidate is **[v16.2.0-preview.1](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v16.2.0-preview.1)**, an experimental Android and Windows preview with physical acceptance pending. [Older releases](RELEASE_HISTORY.md) are retained as archives.
 
 ## Android
 
@@ -8,7 +8,7 @@ Download `PACT-Android-v16.2.0-preview.1-signed.apk`. Its package ID is `io.gith
 
 ## Windows
 
-No v16.2 Windows asset is offered. The older [v16.0.1 ZIP](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v16.0.1-preview.1) is **unsigned** and may be blocked by Smart App Control or company policy. The v16.2 Store-identity MSIX compiles locally but remains unsigned; Microsoft Store submission and certification are pending. A self-signed local EXE would not provide trusted Smart App Control distribution. Do not change security settings solely for this preview.
+Download `PACT-Windows-v16.2.0-preview.1-unsigned.zip` from the v16.2 release. Extract **the entire ZIP** to one folder and open `pact.exe` there; keep `data/` and the DLLs beside it. This is a portable **unsigned** x64 preview, not a trusted installer. Smart App Control or company policy may block it; do not change security settings solely for this preview. The x64 Store-identity MSIX is validated in a Microsoft Store draft, but certification and trusted installation are pending. Store certification signs the MSIX, not this EXE. Android document scanning and OCR are not present on Windows.
 
 ## Browser
 
@@ -21,5 +21,6 @@ The release includes `SHA256SUMS.txt`. Expected SHA-256 values:
 | Asset | SHA-256 |
 | --- | --- |
 | Android APK | `6f35063f5c6af7d94d0d1381fe9979cfac032ee0edc4ba3c02a46e337dcf5537` |
+| Windows x64 ZIP (unsigned) | `1354a9bb1ae66ff9d1fd1048835aada58ff0504d280ff3cfc3f9bd0eacaf73e2` |
 
-On Windows, run `Get-FileHash -Algorithm SHA256 -LiteralPath '.\PACT-Android-v16.2.0-preview.1-signed.apk'` and compare the output. Public source tag and release asset represent the same v16.2 app candidate. Android signing material is excluded from source. See [testing](TESTING.md) and [status](STATUS.md).
+On Windows, run `Get-FileHash -Algorithm SHA256 -LiteralPath '.\PACT-Android-v16.2.0-preview.1-signed.apk'` or use the Windows ZIP filename, then compare the output. Public source tag and release assets represent the same v16.2 app candidate. Android signing material is excluded from source. See [testing](TESTING.md) and [status](STATUS.md).
