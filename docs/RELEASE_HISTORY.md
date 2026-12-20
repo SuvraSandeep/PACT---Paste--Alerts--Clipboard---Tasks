@@ -1,5 +1,7 @@
 # Release history
 
+> **v16.3.0 experimental preview (20 December 2026):** [Public downloads](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v16.3.0-preview.1) include an original-key-signed Android APK and an unsigned Windows ZIP. See [v16.3 release notes](../ops/release/V16_3_PREVIEW.md). Physical device and Store certification checks remain open. Older instructions below refer to earlier releases.
+
 PACT now has 27 public preview versions. **v16.0.1-preview.1 is the newest experimental prerelease.** The earlier 26 previews are archives; they are not validated update paths. Android signing, data migration and physical acceptance differ or remain unverified. Do not uninstall a current PACT app or clear its data to try an older build.
 
 The v16.0.1 release has a signed Android APK, unsigned Windows ZIP and SHA256SUMS.txt. Earlier releases retain their original assets. Each public tag has a curated source snapshot without private development history or signing material.

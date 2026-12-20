@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/pact_app.dart';
 import '../devices/lan_diagnostic_panel.dart';
 import '../help/pact_help_panel.dart';
+import '../../settings/pact_achievements.dart';
 import '../inbox/folder_lock_service.dart';
 import '../inbox/inbox_controller.dart';
 import '../inbox/inbox_panel.dart';
@@ -15,7 +16,6 @@ import '../inbox/sample_workspace.dart';
 import '../inbox/recycle_bin_panel.dart';
 import '../inbox/system_bridge.dart';
 import '../inbox/txt_file_service.dart';
-import '../tasks/tasks_panel.dart';
 import '../settings/settings_panel.dart';
 import '../../settings/appearance_settings.dart';
 import '../../data/local_item_repository.dart';
@@ -32,13 +32,12 @@ typedef _NavSnapshot = ({
   String? topicId,
 });
 
-enum PactSection { inbox, todo, tasks, bin, devices, settings, help }
+enum PactSection { inbox, todo, bin, devices, settings, help }
 
 extension _PactSectionMeta on PactSection {
   String get label => switch (this) {
     PactSection.inbox => 'Notes',
     PactSection.todo => 'To-Do',
-    PactSection.tasks => 'Tasks',
     PactSection.bin => 'Recycle Bin',
     PactSection.devices => 'Devices & Web Sync',
     PactSection.settings => 'Settings',
@@ -48,7 +47,6 @@ extension _PactSectionMeta on PactSection {
   IconData get icon => switch (this) {
     PactSection.inbox => Icons.inbox_outlined,
     PactSection.todo => Icons.checklist_outlined,
-    PactSection.tasks => Icons.check_circle_outline,
     PactSection.bin => Icons.delete_outline,
     PactSection.devices => Icons.devices_outlined,
     PactSection.settings => Icons.settings_outlined,
@@ -58,7 +56,6 @@ extension _PactSectionMeta on PactSection {
   IconData get selectedIcon => switch (this) {
     PactSection.inbox => Icons.inbox,
     PactSection.todo => Icons.checklist,
-    PactSection.tasks => Icons.check_circle,
     PactSection.bin => Icons.delete,
     PactSection.devices => Icons.devices,
     PactSection.settings => Icons.settings,
@@ -556,6 +553,9 @@ class _PactShellState extends State<PactShell> with WidgetsBindingObserver {
         _todoController.lockAllFolders();
       }
       setState(() => selectedSection = section);
+      if (section == PactSection.help) {
+        unawaited(PactAchievements.instance.unlock(PactAchievement.readHelp));
+      }
       if (section == PactSection.todo) {
         _searchController.text = _todoController.searchQuery;
       } else if (section == PactSection.inbox) {
@@ -563,6 +563,16 @@ class _PactShellState extends State<PactShell> with WidgetsBindingObserver {
       }
     }
     _closeDrawerIfOpen();
+  }
+
+  /// Taps on the PACT mark return to All notes with no folder, topic or search.
+  void _goHome() {
+    _selectInboxView(InboxFilterView.all);
+    if (_searchController.text.isNotEmpty ||
+        _inboxController.searchQuery.isNotEmpty) {
+      _searchController.clear();
+      _inboxController.setSearchQuery('');
+    }
   }
 
   void _selectInboxView(InboxFilterView view) {
@@ -948,7 +958,6 @@ class _PactShellState extends State<PactShell> with WidgetsBindingObserver {
       _ => PactGuideTopic.notes,
     },
     PactSection.todo => PactGuideTopic.todo,
-    PactSection.tasks => PactGuideTopic.tasks,
     PactSection.bin => PactGuideTopic.bin,
     PactSection.devices => PactGuideTopic.devices,
     PactSection.settings || PactSection.help => PactGuideTopic.settings,
@@ -984,7 +993,6 @@ class _PactShellState extends State<PactShell> with WidgetsBindingObserver {
                 txtFiles: widget.txtFiles,
                 folderLock: widget.folderLock,
                 openDevices: () => _selectSection(PactSection.devices),
-                openTasks: () => _selectSection(PactSection.tasks),
                 viewInBrowser: _viewInBrowser,
               ),
               PactSection.todo => InboxPanel(
@@ -996,11 +1004,9 @@ class _PactShellState extends State<PactShell> with WidgetsBindingObserver {
                 txtFiles: widget.txtFiles,
                 folderLock: widget.folderLock,
                 openDevices: () => _selectSection(PactSection.devices),
-                openTasks: () => _selectSection(PactSection.tasks),
                 viewInBrowser: _viewInBrowser,
               ),
               PactSection.bin => RecycleBinPanel(openRepository: _openStore),
-              PactSection.tasks => TasksPanel(openRepository: _openStore),
               PactSection.devices => const SizedBox.shrink(),
               PactSection.settings => SettingsPanel(
                 appearance: widget.appearance,
@@ -1080,6 +1086,7 @@ class _PactShellState extends State<PactShell> with WidgetsBindingObserver {
                 activeCtrl.onCollectionActions?.call(collection);
               },
               onSelectInboxView: _selectInboxView,
+              onGoHome: _goHome,
               onSelectFolder: _selectInboxFolder,
               onSelectTopicInFolder: _selectInboxTopicInFolder,
               onSelectSection: (section) {
@@ -1192,6 +1199,7 @@ class _PactSidebar extends StatelessWidget {
     required this.onCreateTopicInFolder,
     required this.onCollectionActions,
     required this.onSelectInboxView,
+    required this.onGoHome,
     required this.onSelectFolder,
     required this.onSelectTopicInFolder,
     required this.onSelectSection,
@@ -1219,6 +1227,7 @@ class _PactSidebar extends StatelessWidget {
   final ValueChanged<PactCollection> onCreateTopicInFolder;
   final ValueChanged<PactCollection> onCollectionActions;
   final ValueChanged<InboxFilterView> onSelectInboxView;
+  final VoidCallback onGoHome;
   final ValueChanged<String?> onSelectFolder;
   final void Function(String folderId, String topicId) onSelectTopicInFolder;
   final ValueChanged<PactSection> onSelectSection;
@@ -1515,19 +1524,18 @@ class _PactSidebar extends StatelessWidget {
                         selected: selectedSection == PactSection.todo,
                         onTap: () => onSelectSection(PactSection.todo),
                       ),
-                      for (final section in [
-                        PactSection.tasks,
-                        PactSection.bin,
-                      ])
-                        _SidebarNavRow(
-                          palette: palette,
-                          collapsed: collapsed,
-                          icon: section.icon,
-                          selectedIcon: section.selectedIcon,
-                          label: section.label,
-                          selected: selectedSection == section,
-                          onTap: () => onSelectSection(section),
-                        ),
+                      _SidebarNavRow(
+                        key: attachPrimaryKeys
+                            ? const Key('sidebar-section-bin')
+                            : null,
+                        palette: palette,
+                        collapsed: collapsed,
+                        icon: PactSection.bin.icon,
+                        selectedIcon: PactSection.bin.selectedIcon,
+                        label: PactSection.bin.label,
+                        selected: selectedSection == PactSection.bin,
+                        onTap: () => onSelectSection(PactSection.bin),
+                      ),
                     ],
                   ],
                 ),
@@ -1581,6 +1589,30 @@ class _PactSidebar extends StatelessWidget {
   }
 
   Widget _buildHeader(bool isRail) {
+    if (isRail) {
+      // The collapsed rail is too narrow for the name, so the mark is a
+      // home button above the expand button.
+      return SizedBox(
+        height: 104,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            IconButton(
+              key: const Key('sidebar-brand-home'),
+              tooltip: 'Go to the home screen',
+              onPressed: onGoHome,
+              icon: const _MonolithAccordMark(size: 24),
+            ),
+            IconButton(
+              key: const Key('sidebar-collapse-btn'),
+              tooltip: 'Expand sidebar',
+              onPressed: onToggleCollapse,
+              icon: const Icon(Icons.keyboard_double_arrow_right, size: 20),
+            ),
+          ],
+        ),
+      );
+    }
     return SizedBox(
       height: 56,
       child: Padding(
@@ -1591,19 +1623,40 @@ class _PactSidebar extends StatelessWidget {
               : MainAxisAlignment.spaceBetween,
           children: [
             if (!isRail)
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const _MonolithAccordMark(size: 26),
-                  const SizedBox(width: 10),
-                  Text(
-                    'PACT',
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 1.4,
+              Flexible(
+                child: Tooltip(
+                  message: 'Go to the home screen',
+                  child: InkWell(
+                    key: const Key('sidebar-brand-home'),
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: onGoHome,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 4,
+                        vertical: 8,
+                      ),
+                      child: Semantics(
+                        button: true,
+                        label: 'PACT, go to the home screen',
+                        excludeSemantics: true,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const _MonolithAccordMark(size: 26),
+                            const SizedBox(width: 10),
+                            Text(
+                              'PACT',
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 1.4,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
-                ],
+                ),
               ),
             if (isDrawer)
               IconButton(

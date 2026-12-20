@@ -1,5 +1,7 @@
 # Public release status
 
+> **Current preview: v16.3.0 (20 December 2026).** Signed Android APK and unsigned Windows ZIP are in the public prerelease. Flutter analysis and local release builds passed; the initial full test run had 6 failures, and physical camera, update, sync and protected Windows install acceptance remain pending. Details: [v16.3 release notes](../ops/release/V16_3_PREVIEW.md). Older status rows below are historical.
+
 **Updated:** 19 December 2026
 
 v16.2.0-preview.1 is the current **experimental Android prerelease**. It fixes the missing camera actions in the production app shell. Windows source is updated too, but there is no trusted signed Windows asset in this release. The [v16.0.1 release](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v16.0.1-preview.1) remains archived, including its unsigned Windows ZIP. Web code is unchanged.

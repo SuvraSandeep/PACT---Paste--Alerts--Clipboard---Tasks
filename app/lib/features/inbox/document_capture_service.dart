@@ -1,38 +1,72 @@
 import 'dart:io';
 
-import 'package:google_mlkit_document_scanner/google_mlkit_document_scanner.dart';
+import 'package:flutter/foundation.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:image_picker/image_picker.dart';
 
-/// Camera and OCR stay on Android. The caller decides whether anything is saved.
+import '../../settings/appearance_settings.dart';
+
+/// Camera capture and on-device text recognition. Both stay on Android; the
+/// caller decides whether anything is saved.
 class DocumentCaptureService {
   const DocumentCaptureService();
 
+  /// Text recognition uses Google ML Kit, which PACT bundles for Android only.
+  static bool get supportsTextScan =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
+  /// Returns null when the person closes the camera without taking a picture.
   Future<File?> takePhoto() async {
     final picked = await ImagePicker().pickImage(source: ImageSource.camera);
     return picked == null ? null : File(picked.path);
   }
 
-  Future<File?> scanDocument() async {
-    final scanner = DocumentScanner(
-      options: DocumentScannerOptions(
-        documentFormats: const {DocumentFormat.jpeg},
-        mode: ScannerMode.full,
-        pageLimit: 1,
-        isGalleryImport: true,
-      ),
-    );
+  /// Android can close PACT while the camera app is open. When that happens
+  /// the finished picture is held by the system; this returns it once so the
+  /// caller can save it. Returns null when nothing is waiting.
+  Future<File?> recoverLostPhoto() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return null;
     try {
-      final result = await scanner.scanDocument();
-      final images = result.images;
-      return images == null || images.isEmpty ? null : File(images.first);
-    } finally {
-      scanner.close();
+      // The response type differs between plugin versions, so read it loosely.
+      final dynamic response = await ImagePicker().retrieveLostData();
+      if (response.isEmpty == true) return null;
+      dynamic picked;
+      try {
+        final files = response.files;
+        if (files is List && files.isNotEmpty) picked = files.first;
+      } catch (_) {
+        picked = null;
+      }
+      if (picked == null) {
+        try {
+          picked = response.file;
+        } catch (_) {
+          picked = null;
+        }
+      }
+      final path = picked?.path;
+      if (path is! String || path.isEmpty) return null;
+      final file = File(path);
+      return await file.exists() ? file : null;
+    } catch (_) {
+      return null;
     }
   }
 
-  Future<String> readText(File photo) async {
-    final recognizer = TextRecognizer(script: TextRecognitionScript.latin);
+  static TextRecognitionScript _script(PactOcrScript script) =>
+      switch (script) {
+        PactOcrScript.latin => TextRecognitionScript.latin,
+        PactOcrScript.devanagari => TextRecognitionScript.devanagiri,
+        PactOcrScript.chinese => TextRecognitionScript.chinese,
+        PactOcrScript.japanese => TextRecognitionScript.japanese,
+        PactOcrScript.korean => TextRecognitionScript.korean,
+      };
+
+  Future<String> readText(
+    File photo, {
+    PactOcrScript script = PactOcrScript.latin,
+  }) async {
+    final recognizer = TextRecognizer(script: _script(script));
     try {
       final result = await recognizer.processImage(
         InputImage.fromFilePath(photo.path),

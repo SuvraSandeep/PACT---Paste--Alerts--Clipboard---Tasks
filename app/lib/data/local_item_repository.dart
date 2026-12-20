@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -336,13 +337,21 @@ class LocalItemRepository implements ItemStore {
   LocalItemRepository._(this._database);
 
   static const maxBodyLength = 20000;
-  static const schemaVersion = 14;
+  static const schemaVersion = 16;
   static const maxPhotoBytes = 25 * 1024 * 1024;
   static const maxLocalPhotoBytes = 250 * 1024 * 1024;
   static const maxPhotoRecords = 1000;
   static const inboxFolderId = 'inbox';
   static const smartTagsFolderId = 'nfc-tags';
-  static const binRetention = Duration(days: 30);
+
+  /// How long Recycle Bin recovery copies are kept. Settings can change it.
+  static Duration binRetention = const Duration(days: 30);
+
+  static String get binRetentionLabel {
+    final days = binRetention.inDays;
+    return days >= 3650 ? 'until you empty it' : 'for $days days';
+  }
+
   static const maxViewGrantLifetime = Duration(days: 30);
   static const _databaseName = 'pact.sqlite';
   final Database _database;
@@ -389,6 +398,7 @@ class LocalItemRepository implements ItemStore {
           await _createReceivedViewNoteSchema(database);
           await _createCollectionSchema(database, isUpgrade: false);
           await _createPhotoSchema(database);
+          await _createLocalStatsSchema(database);
         },
         onUpgrade: (database, oldVersion, newVersion) async {
           if (oldVersion < 2) {
@@ -448,12 +458,20 @@ class LocalItemRepository implements ItemStore {
           if (oldVersion < 14) {
             await _upgradeToAttachmentsAndClipboard(database);
           }
+          if (oldVersion < 15) await _ensurePhotoColumns(database);
+          if (oldVersion < 16) await _createLocalStatsSchema(database);
         },
       ),
     );
     final repository = LocalItemRepository._(database);
     await repository.purgeExpiredBin();
     await repository.purgeExpiredPhotos();
+    try {
+      await repository.repairTopicNames();
+      await repository.repairPhotoNames();
+    } catch (_) {
+      // Name repair is retried at the next start; opening must not fail.
+    }
     return repository;
   }
 
@@ -488,6 +506,80 @@ class LocalItemRepository implements ItemStore {
       await executor.execute(
         "ALTER TABLE recycle_bin ADD COLUMN folder_id TEXT NOT NULL DEFAULT 'inbox'",
       );
+    }
+  }
+
+  /// Adds the v15 photo columns. `ocr_text` and `phash` stay on this device;
+  /// `updated_at` versions folder/topic changes so paired devices can agree.
+  /// Local-only counters for the About page. Never synced or backed up.
+  static Future<void> _createLocalStatsSchema(DatabaseExecutor executor) async {
+    await executor.execute('''
+      CREATE TABLE IF NOT EXISTS note_opens (
+        item_id TEXT PRIMARY KEY,
+        open_count INTEGER NOT NULL DEFAULT 0,
+        last_opened_at INTEGER NOT NULL
+      )
+    ''');
+    await executor.execute('''
+      CREATE TABLE IF NOT EXISTS local_counters (
+        key TEXT PRIMARY KEY,
+        value INTEGER NOT NULL
+      )
+    ''');
+    await executor.insert('local_counters', {
+      'key': 'open_tracking_since',
+      'value': DateTime.now().toUtc().millisecondsSinceEpoch,
+    }, conflictAlgorithm: ConflictAlgorithm.ignore);
+  }
+
+  Future<void> _bumpCounter(String key, [int by = 1]) async {
+    if (by <= 0) return;
+    try {
+      await _database.rawInsert(
+        '''
+        INSERT INTO local_counters(key, value) VALUES(?, ?)
+        ON CONFLICT(key) DO UPDATE SET value = value + excluded.value
+        ''',
+        [key, by],
+      );
+    } catch (_) {
+      // Counters are decoration; never block a real action.
+    }
+  }
+
+  /// Remembers that a note was opened, for the About page. Stays local.
+  Future<void> recordNoteOpened(String itemId) async {
+    try {
+      await _database.rawInsert(
+        '''
+        INSERT INTO note_opens(item_id, open_count, last_opened_at)
+        VALUES(?, 1, ?)
+        ON CONFLICT(item_id) DO UPDATE SET
+          open_count = open_count + 1,
+          last_opened_at = excluded.last_opened_at
+        ''',
+        [itemId, _nowMs],
+      );
+    } catch (_) {
+      // Counting opens must never stop a note from opening.
+    }
+  }
+
+  static Future<void> _ensurePhotoColumns(DatabaseExecutor executor) async {
+    final photoCols = await executor.rawQuery('PRAGMA table_info(photos)');
+    if (photoCols.isEmpty) return;
+    final names = photoCols.map((c) => c['name'] as String).toSet();
+    if (!names.contains('ocr_text')) {
+      await executor.execute('ALTER TABLE photos ADD COLUMN ocr_text TEXT');
+    }
+    if (!names.contains('phash')) {
+      await executor.execute('ALTER TABLE photos ADD COLUMN phash TEXT');
+    }
+    if (!names.contains('updated_at')) {
+      await executor.execute(
+        'ALTER TABLE photos ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0',
+      );
+      await executor.execute('UPDATE photos SET updated_at = created_at');
     }
   }
 
@@ -580,6 +672,9 @@ class LocalItemRepository implements ItemStore {
         deleted_at INTEGER,
         folder_id TEXT NOT NULL DEFAULT 'inbox',
         note_id TEXT,
+        ocr_text TEXT,
+        phash TEXT,
+        updated_at INTEGER NOT NULL DEFAULT 0,
         bin_local INTEGER NOT NULL DEFAULT 0 CHECK(bin_local IN (0, 1))
       )
     ''');
@@ -676,6 +771,7 @@ class LocalItemRepository implements ItemStore {
           orderBy: 'topic_id',
         );
         notes.add({
+          'ref': note['id'],
           'body': note['body'],
           'created_at': note['created_at'],
           'is_pinned': note['is_pinned'],
@@ -704,11 +800,27 @@ class LocalItemRepository implements ItemStore {
     List<Map<String, Object?>> notes,
     List<Map<String, Object?>> bin, {
     List<Map<String, Object?>> collections = const [],
+  }) async => (await restoreBackupSnapshotMapped(
+    archiveId,
+    notes,
+    bin,
+    collections: collections,
+  )).count;
+
+  /// Like [restoreBackupSnapshot], and also returns which new note ID each
+  /// backed-up note (its `ref`) received, so attached photos can follow.
+  Future<({int count, Map<String, String> noteIds})>
+  restoreBackupSnapshotMapped(
+    String archiveId,
+    List<Map<String, Object?>> notes,
+    List<Map<String, Object?>> bin, {
+    List<Map<String, Object?>> collections = const [],
   }) async {
     if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(archiveId)) {
       throw const FormatException('Invalid backup identifier.');
     }
-    return _database.transaction((transaction) async {
+    final noteIds = <String, String>{};
+    final count = await _database.transaction((transaction) async {
       final prior = await transaction.query(
         'imported_backups',
         where: 'archive_id = ?',
@@ -749,6 +861,8 @@ class LocalItemRepository implements ItemStore {
       }
       for (final note in notes) {
         final id = _newId();
+        final ref = note['ref'];
+        if (ref is String) noteIds[ref] = id;
         final folderId = collectionIds[note['folder_id']] ?? inboxFolderId;
         final topicIds =
             (note['topic_ids'] as List?)?.cast<String>() ?? const <String>[];
@@ -791,6 +905,19 @@ class LocalItemRepository implements ItemStore {
       });
       return notes.length + binImported;
     });
+    return (count: count, noteIds: noteIds);
+  }
+
+  /// Every active photo, including private folders and photos attached to
+  /// notes, for the encrypted backup.
+  Future<List<LocalPhoto>> photosForBackup() async {
+    final rows = await _database.query(
+      'photos',
+      where: 'deleted_at IS NULL',
+      orderBy: 'created_at ASC, id ASC',
+      limit: maxPhotoRecords,
+    );
+    return _photosFromRows(rows);
   }
 
   static String _taskTitle(String value) {
@@ -1236,6 +1363,22 @@ class LocalItemRepository implements ItemStore {
   /// transport peer identity. The database validates sequence and payloads.
   /// The returned sequence is safe to acknowledge after this transaction ends.
   Future<int> applyAuthenticatedChanges(
+    String peerId,
+    List<LocalChange> changes,
+  ) async {
+    final applied = await _applyAuthenticatedChanges(peerId, changes);
+    // A paired device may have created a topic name that is already used
+    // here. Both devices rename the newer one the same way.
+    try {
+      await repairTopicNames();
+      await repairPhotoNames();
+    } catch (_) {
+      // Repair is retried on the next sync and at start-up.
+    }
+    return applied;
+  }
+
+  Future<int> _applyAuthenticatedChanges(
     String peerId,
     List<LocalChange> changes,
   ) async {
@@ -2311,15 +2454,8 @@ class LocalItemRepository implements ItemStore {
     );
   }
 
-  Future<LocalPhoto> _photoFromRow(Map<String, Object?> row) async {
+  LocalPhoto _buildPhoto(Map<String, Object?> row, List<String> topicIds) {
     final id = row['id'] as String;
-    final topics = await _database.query(
-      'photo_topics',
-      columns: ['topic_id'],
-      where: 'photo_id = ?',
-      whereArgs: [id],
-      orderBy: 'topic_id',
-    );
     return LocalPhoto(
       id: id,
       name: row['name'] as String,
@@ -2337,10 +2473,44 @@ class LocalItemRepository implements ItemStore {
               isUtc: true,
             ),
       folderId: row['folder_id'] as String,
-      topicIds: topics.map((entry) => entry['topic_id'] as String).toList(),
+      topicIds: topicIds,
       filePath: _photoPath(id),
       noteId: row['note_id'] as String?,
     );
+  }
+
+  Future<LocalPhoto> _photoFromRow(Map<String, Object?> row) async =>
+      (await _photosFromRows([row])).single;
+
+  /// Loads topics for many photos with a few queries instead of one per photo.
+  Future<List<LocalPhoto>> _photosFromRows(
+    List<Map<String, Object?>> rows,
+  ) async {
+    if (rows.isEmpty) return const [];
+    final topicsByPhoto = <String, List<String>>{};
+    const chunkSize = 400;
+    for (var start = 0; start < rows.length; start += chunkSize) {
+      final ids = [
+        for (final row in rows.skip(start).take(chunkSize)) row['id'] as String,
+      ];
+      final marks = List.filled(ids.length, '?').join(',');
+      final topicRows = await _database.rawQuery(
+        'SELECT photo_id, topic_id FROM photo_topics WHERE photo_id IN ($marks) ORDER BY topic_id',
+        ids,
+      );
+      for (final entry in topicRows) {
+        (topicsByPhoto[entry['photo_id'] as String] ??= <String>[]).add(
+          entry['topic_id'] as String,
+        );
+      }
+    }
+    return [
+      for (final row in rows)
+        _buildPhoto(
+          row,
+          topicsByPhoto[row['id'] as String] ?? const <String>[],
+        ),
+    ];
   }
 
   Future<PactCollection> ensureSmartTagsFolder() async {
@@ -2414,6 +2584,12 @@ class LocalItemRepository implements ItemStore {
         limit: 1,
       );
       if (topic.isEmpty) throw StateError('Choose an available topic.');
+      if (noteId == null &&
+          (await topicHasPhoto(topicId) || await topicHasNote(topicId))) {
+        throw StateError(
+          'This topic already names another photo or note. Each photo needs its own name.',
+        );
+      }
     }
     final name = suppliedName
         .replaceAll(String.fromCharCode(92), '/')
@@ -2474,7 +2650,11 @@ class LocalItemRepository implements ItemStore {
         if (noteId != null && existing.single['note_id'] == null) {
           await _database.update(
             'photos',
-            {'note_id': noteId, 'folder_id': resolvedFolderId},
+            {
+              'note_id': noteId,
+              'folder_id': resolvedFolderId,
+              'updated_at': _nowMs,
+            },
             where: 'id = ?',
             whereArgs: [existingId],
           );
@@ -2521,6 +2701,7 @@ class LocalItemRepository implements ItemStore {
             'created_at': DateTime.now().toUtc().millisecondsSinceEpoch,
             'folder_id': resolvedFolderId,
             'note_id': noteId,
+            'updated_at': _nowMs,
           });
           for (final topicId in topicIds) {
             await transaction.insert('photo_topics', {
@@ -2557,6 +2738,7 @@ class LocalItemRepository implements ItemStore {
         await _isFolderLockedTx(_database, folderId)) {
       return const [];
     }
+    if (inBin) await purgeExpiredPhotos();
     final search = query.trim();
     final lockedGuard = folderId == null || !allowLocked
         ? "AND NOT EXISTS (SELECT 1 FROM collections cf WHERE cf.id = p.folder_id AND cf.kind = 'folder' AND cf.deleted_at IS NULL AND cf.is_locked = 1)"
@@ -2566,22 +2748,44 @@ class LocalItemRepository implements ItemStore {
       SELECT p.* FROM photos p
       WHERE ${inBin ? 'p.deleted_at IS NOT NULL AND p.bin_local = 1' : 'p.deleted_at IS NULL'}
         $lockedGuard
-        AND (? = '' OR instr(lower(p.name), lower(?)) > 0)
+        AND (? = '' OR instr(lower(p.name), lower(?)) > 0 OR EXISTS (
+          SELECT 1 FROM photo_topics pt
+          JOIN collections pc ON pc.id = pt.topic_id
+          WHERE pt.photo_id = p.id AND instr(lower(pc.name), lower(?)) > 0
+        ) OR instr(lower(COALESCE(p.ocr_text, '')), lower(?)) > 0)
         AND (? IS NULL OR p.folder_id = ?)
         AND (? IS NULL OR p.note_id = ?)
         AND (? IS NULL OR EXISTS (
           SELECT 1 FROM photo_topics t
           WHERE t.photo_id = p.id AND t.topic_id = ?
         ))
-      ORDER BY p.created_at DESC, p.id DESC LIMIT 100
+      ORDER BY p.created_at DESC, p.id DESC LIMIT $maxPhotoRecords
     ''',
-      [search, search, folderId, folderId, noteId, noteId, topicId, topicId],
+      [
+        search,
+        search,
+        search,
+        search,
+        folderId,
+        folderId,
+        noteId,
+        noteId,
+        topicId,
+        topicId,
+      ],
     );
-    final photos = <LocalPhoto>[];
-    for (final row in rows) {
-      photos.add(await _photoFromRow(row));
-    }
-    return photos;
+    return _photosFromRows(rows);
+  }
+
+  /// Returns an active photo, or null when it was deleted or never existed.
+  Future<LocalPhoto?> activePhotoById(String id) async {
+    final rows = await _database.query(
+      'photos',
+      where: 'id = ? AND deleted_at IS NULL',
+      whereArgs: [id],
+      limit: 1,
+    );
+    return rows.isEmpty ? null : await _photoFromRow(rows.single);
   }
 
   Future<List<LocalPhoto>> photosForNote(
@@ -2606,8 +2810,7 @@ class LocalItemRepository implements ItemStore {
       ORDER BY p.created_at ASC, p.id ASC
     ''', noteIds);
     final grouped = <String, List<LocalPhoto>>{};
-    for (final row in rows) {
-      final photo = await _photoFromRow(row);
+    for (final photo in await _photosFromRows(rows)) {
       final targetNote = photo.noteId;
       if (targetNote != null) {
         (grouped[targetNote] ??= <LocalPhoto>[]).add(photo);
@@ -2631,6 +2834,7 @@ class LocalItemRepository implements ItemStore {
         {
           'note_id': noteId,
           'folder_id': noteRows.single['folder_id'] as String,
+          'updated_at': _nowMs,
         },
         where: 'id = ? AND deleted_at IS NULL',
         whereArgs: [photoId],
@@ -2642,7 +2846,7 @@ class LocalItemRepository implements ItemStore {
   Future<void> detachPhotoFromNote(String photoId) async {
     await _database.update(
       'photos',
-      {'note_id': null},
+      {'note_id': null, 'updated_at': _nowMs},
       where: 'id = ? AND deleted_at IS NULL',
       whereArgs: [photoId],
     );
@@ -2662,8 +2866,10 @@ class LocalItemRepository implements ItemStore {
       throw StateError('Too many photo records to sync safely.');
     }
     final manifest = <Map<String, Object?>>[];
-    for (final row in rows) {
-      final photo = await _photoFromRow(row);
+    final photos = await _photosFromRows(rows);
+    for (var index = 0; index < photos.length; index++) {
+      final photo = photos[index];
+      final updatedAt = rows[index]['updated_at'] as int? ?? 0;
       manifest.add({
         'id': photo.id,
         'name': photo.name,
@@ -2675,6 +2881,12 @@ class LocalItemRepository implements ItemStore {
         'folder_id': photo.folderId,
         if (photo.noteId != null) 'note_id': photo.noteId,
         'topic_ids': photo.topicIds,
+        // Deleted entries use their deletion time so both devices agree.
+        'updated_at':
+            photo.deletedAt?.millisecondsSinceEpoch ??
+            (updatedAt == 0
+                ? photo.createdAt.millisecondsSinceEpoch
+                : updatedAt),
       });
     }
     return manifest;
@@ -2692,6 +2904,7 @@ class LocalItemRepository implements ItemStore {
     final folder = raw['folder_id'];
     final noteId = raw['note_id'];
     final topics = raw['topic_ids'];
+    final updated = raw['updated_at'];
     if (id is! String ||
         !RegExp(r'^[a-f0-9-]{36}$').hasMatch(id) ||
         name is! String ||
@@ -2714,7 +2927,8 @@ class LocalItemRepository implements ItemStore {
             (noteId is! String || noteId.isEmpty || noteId.length > 64)) ||
         topics is! List ||
         topics.length > 20 ||
-        topics.any((topic) => topic is! String || topic.length > 256)) {
+        topics.any((topic) => topic is! String || topic.length > 256) ||
+        (updated != null && (updated is! int || updated < 0))) {
       throw const FormatException('Invalid photo manifest.');
     }
     final topicIds = List<String>.from(topics)..sort();
@@ -2732,6 +2946,7 @@ class LocalItemRepository implements ItemStore {
       'folder_id': folder,
       'note_id': ?noteId,
       'topic_ids': topicIds,
+      'updated_at': updated ?? created,
     };
   }
 
@@ -2803,9 +3018,13 @@ class LocalItemRepository implements ItemStore {
       });
     } else {
       final prior = rows.single['deleted_at'] as int?;
+      final priorUpdated = rows.single['updated_at'] as int? ?? 0;
       await _database.update(
         'photos',
-        {'deleted_at': prior == null ? deleted : min(prior, deleted)},
+        {
+          'deleted_at': prior == null ? deleted : min(prior, deleted),
+          'updated_at': max(priorUpdated, entry['updated_at'] as int),
+        },
         where: 'id = ?',
         whereArgs: [id],
       );
@@ -2944,7 +3163,14 @@ class LocalItemRepository implements ItemStore {
         }
       }
     }
-    final digest = sha256.convert(utf8.encode(jsonEncode(manifest))).toString();
+    // updated_at is left out so a device on the previous v16 build still
+    // computes the same digest when nothing differs.
+    final comparable = [
+      for (final entry in manifest) {...entry}..remove('updated_at'),
+    ];
+    final digest = sha256
+        .convert(utf8.encode(jsonEncode(comparable)))
+        .toString();
     return (count: active, digest: digest);
   }
 
@@ -2952,6 +3178,7 @@ class LocalItemRepository implements ItemStore {
     String id, {
     required String folderId,
     required List<String> topicIds,
+    bool enforceNames = true,
   }) async {
     if (topicIds.toSet().length != topicIds.length || topicIds.length > 20) {
       throw ArgumentError('Choose up to 20 distinct topics.');
@@ -2979,10 +3206,31 @@ class LocalItemRepository implements ItemStore {
           limit: 1,
         );
         if (topic.isEmpty) throw StateError('Topic is missing.');
+        if (!enforceNames) continue;
+        final taken = await transaction.rawQuery(
+          '''
+          SELECT 1 FROM photo_topics t JOIN photos p ON p.id = t.photo_id
+          WHERE t.topic_id = ? AND p.deleted_at IS NULL AND p.note_id IS NULL AND p.id != ?
+          LIMIT 1
+          ''',
+          [topicId, id],
+        );
+        final usedByNote = await transaction.rawQuery(
+          '''
+          SELECT 1 FROM item_topics it JOIN items i ON i.id = it.item_id
+          WHERE it.topic_id = ? AND i.deleted_at IS NULL LIMIT 1
+          ''',
+          [topicId],
+        );
+        if (taken.isNotEmpty || usedByNote.isNotEmpty) {
+          throw StateError(
+            'This topic already names another photo or note. Each photo needs its own name.',
+          );
+        }
       }
       await transaction.update(
         'photos',
-        {'folder_id': folderId},
+        {'folder_id': folderId, 'updated_at': _nowMs},
         where: 'id = ?',
         whereArgs: [id],
       );
@@ -3000,8 +3248,828 @@ class LocalItemRepository implements ItemStore {
     });
   }
 
-  Future<void> movePhotoToBin(String id) async {
+  /// A topic acts as the photo's name, so one topic can name only one active
+  /// photo. Binned photos release their name.
+  Future<bool> topicHasPhoto(String topicId, {String? exceptPhotoId}) async {
+    final rows = await _database.rawQuery(
+      '''
+      SELECT 1 FROM photo_topics t JOIN photos p ON p.id = t.photo_id
+      WHERE t.topic_id = ? AND p.deleted_at IS NULL AND p.note_id IS NULL
+        AND (? IS NULL OR p.id != ?)
+      LIMIT 1
+      ''',
+      [topicId, exceptPhotoId, exceptPhotoId],
+    );
+    return rows.isNotEmpty;
+  }
+
+  /// True when an active note uses [topicId]. A topic that names a photo may
+  /// not also be used by a note.
+  Future<bool> topicHasNote(String topicId) async {
+    final rows = await _database.rawQuery(
+      '''
+      SELECT 1 FROM item_topics it JOIN items i ON i.id = it.item_id
+      WHERE it.topic_id = ? AND i.deleted_at IS NULL LIMIT 1
+      ''',
+      [topicId],
+    );
+    return rows.isNotEmpty;
+  }
+
+  /// Topics that currently name an active photo. Notes may not use them.
+  Future<Set<String>> photoNamedTopicIds() async {
+    final rows = await _database.rawQuery('''
+      SELECT DISTINCT t.topic_id FROM photo_topics t
+      JOIN photos p ON p.id = t.photo_id
+      WHERE p.deleted_at IS NULL AND p.note_id IS NULL
+    ''');
+    return {for (final row in rows) row['topic_id'] as String};
+  }
+
+  static Future<void> _rejectPhotoNamedTopics(
+    DatabaseExecutor executor,
+    Iterable<String> topicIds,
+  ) async {
+    for (final topicId in topicIds) {
+      final rows = await executor.rawQuery(
+        '''
+        SELECT 1 FROM photo_topics t JOIN photos p ON p.id = t.photo_id
+        WHERE t.topic_id = ? AND p.deleted_at IS NULL AND p.note_id IS NULL
+        LIMIT 1
+        ''',
+        [topicId],
+      );
+      if (rows.isNotEmpty) {
+        throw StateError(
+          'That topic names a photo. Choose a different topic for notes.',
+        );
+      }
+    }
+  }
+
+  Future<void> _moveTopicToFolder(String topicId, String folderId) async {
+    await _database.transaction((transaction) async {
+      final rows = await transaction.query(
+        'collections',
+        where: "id = ? AND kind = 'topic' AND deleted_at IS NULL",
+        whereArgs: [topicId],
+        limit: 1,
+      );
+      if (rows.isEmpty) throw StateError('This topic is gone.');
+      final parent =
+          rows.single['parent_folder_id'] as String? ?? inboxFolderId;
+      if (parent == folderId) return;
+      await transaction.update(
+        'collections',
+        {
+          'parent_folder_id': folderId,
+          'updated_at': max(
+            DateTime.now().toUtc().millisecondsSinceEpoch,
+            (rows.single['updated_at'] as int) + 1,
+          ),
+        },
+        where: 'id = ?',
+        whereArgs: [topicId],
+      );
+      await _appendCollectionSnapshot(transaction, topicId, 'upsert');
+    });
+  }
+
+  static int get _nowMs => DateTime.now().toUtc().millisecondsSinceEpoch;
+
+  /// Marks photos that use [topicId] as changed so paired devices copy the
+  /// new folder/topic information.
+  static Future<void> _touchPhotosOfTopic(
+    DatabaseExecutor executor,
+    String topicId,
+  ) async {
+    await executor.rawUpdate(
+      '''
+      UPDATE photos SET updated_at = ?
+      WHERE deleted_at IS NULL
+        AND id IN (SELECT photo_id FROM photo_topics WHERE topic_id = ?)
+      ''',
+      [_nowMs, topicId],
+    );
+  }
+
+  /// Test helper: writes a topic name without the uniqueness rule, to imitate
+  /// data from older versions.
+  @visibleForTesting
+  Future<void> debugForceTopicName(String id, String name) async {
     await _database.update(
+      'collections',
+      {'name': name, 'name_key': name.toLowerCase()},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  /// Test helper: sets photo topics without the uniqueness rule.
+  @visibleForTesting
+  Future<void> debugForcePhotoTopics(
+    String id,
+    List<String> topicIds, {
+    int? createdAt,
+  }) async {
+    await _database.transaction((transaction) async {
+      await transaction.delete(
+        'photo_topics',
+        where: 'photo_id = ?',
+        whereArgs: [id],
+      );
+      for (final topicId in topicIds) {
+        await transaction.insert('photo_topics', {
+          'photo_id': id,
+          'topic_id': topicId,
+        });
+      }
+      if (createdAt != null) {
+        await transaction.update(
+          'photos',
+          {'created_at': createdAt},
+          where: 'id = ?',
+          whereArgs: [id],
+        );
+      }
+    });
+  }
+
+  /// Topic names are unique across all folders. Older data, or two devices
+  /// that created the same name before syncing, can leave duplicates. The
+  /// oldest topic keeps its name; later ones become "Name (2)", "Name (3)".
+  /// The order is the same on every device, so syncing settles on one result.
+  Future<int> repairTopicNames() async {
+    final rows = await _database.query(
+      'collections',
+      columns: ['id', 'name', 'name_key'],
+      where: "kind = 'topic' AND deleted_at IS NULL",
+      orderBy: 'name_key, created_at, id',
+    );
+    final taken = <String>{for (final row in rows) row['name_key'] as String};
+    final seen = <String>{};
+    var renamed = 0;
+    for (final row in rows) {
+      final key = row['name_key'] as String;
+      if (seen.add(key)) continue;
+      final base = row['name'] as String;
+      var number = 2;
+      String candidate;
+      do {
+        final suffix = ' ($number)';
+        final room = 60 - suffix.length;
+        candidate =
+            '${base.length > room ? base.substring(0, room).trim() : base}$suffix';
+        number++;
+      } while (taken.contains(candidate.toLowerCase()));
+      try {
+        await renameCollection(row['id'] as String, candidate);
+        taken.add(candidate.toLowerCase());
+        renamed++;
+      } catch (_) {
+        continue;
+      }
+    }
+    return renamed;
+  }
+
+  /// Makes names unique after older data or a sync left two photos on one
+  /// topic, or a photo and a note on one topic. The oldest photo keeps the
+  /// name unless a note uses it; the others lose the topic and their file name
+  /// shows again. Every device reaches the same result, so syncing converges.
+  Future<int> repairPhotoNames() async {
+    final rows = await _database.rawQuery('''
+      SELECT t.topic_id AS topic_id, p.id AS photo_id
+      FROM photo_topics t JOIN photos p ON p.id = t.photo_id
+      WHERE p.deleted_at IS NULL AND p.note_id IS NULL
+      ORDER BY t.topic_id, p.created_at ASC, p.id ASC
+    ''');
+    final byTopic = <String, List<String>>{};
+    for (final row in rows) {
+      (byTopic[row['topic_id'] as String] ??= <String>[]).add(
+        row['photo_id'] as String,
+      );
+    }
+    var repaired = 0;
+    for (final entry in byTopic.entries) {
+      final usedByNote = await topicHasNote(entry.key);
+      final losers = usedByNote ? entry.value : entry.value.skip(1).toList();
+      for (final photoId in losers) {
+        await _database.transaction((transaction) async {
+          await transaction.delete(
+            'photo_topics',
+            where: 'photo_id = ? AND topic_id = ?',
+            whereArgs: [photoId, entry.key],
+          );
+          await transaction.update(
+            'photos',
+            {'updated_at': _nowMs},
+            where: 'id = ?',
+            whereArgs: [photoId],
+          );
+        });
+        repaired++;
+      }
+    }
+    return repaired;
+  }
+
+  /// Applies folder/topic changes made on a paired device when its copy of the
+  /// photo is newer. Returns true when this device changed. Missing folders,
+  /// topics or notes are skipped and retried at the next sync.
+  Future<bool> applyRemotePhotoMetadata(Object? raw) async {
+    final entry = validatePhotoManifestEntry(raw);
+    if (entry['deleted_at'] != null) return false;
+    final id = entry['id'] as String;
+    final rows = await _database.query(
+      'photos',
+      where: 'id = ? AND deleted_at IS NULL',
+      whereArgs: [id],
+      limit: 1,
+    );
+    if (rows.isEmpty || rows.single['sha256_hex'] != entry['sha256_hex']) {
+      return false;
+    }
+    final local = rows.single;
+    final localTopics = [
+      for (final row in await _database.query(
+        'photo_topics',
+        columns: ['topic_id'],
+        where: 'photo_id = ?',
+        whereArgs: [id],
+        orderBy: 'topic_id',
+      ))
+        row['topic_id'] as String,
+    ];
+    final remoteTopics = List<String>.from(entry['topic_ids'] as List);
+    String canonical(String folder, String? note, List<String> topics) =>
+        '$folder|${note ?? ''}|${topics.join(',')}';
+    final localCanonical = canonical(
+      local['folder_id'] as String,
+      local['note_id'] as String?,
+      localTopics,
+    );
+    final remoteCanonical = canonical(
+      entry['folder_id'] as String,
+      entry['note_id'] as String?,
+      remoteTopics,
+    );
+    final localAt = local['updated_at'] as int? ?? 0;
+    final remoteAt = entry['updated_at'] as int;
+    final remoteWins =
+        remoteAt > localAt ||
+        (remoteAt == localAt && remoteCanonical.compareTo(localCanonical) > 0);
+    if (!remoteWins) return false;
+    if (remoteCanonical == localCanonical) {
+      if (remoteAt == localAt) return false;
+      await _database.update(
+        'photos',
+        {'updated_at': remoteAt},
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      return true;
+    }
+    final folder = await _database.query(
+      'collections',
+      columns: ['id'],
+      where: "id = ? AND kind = 'folder' AND deleted_at IS NULL",
+      whereArgs: [entry['folder_id']],
+      limit: 1,
+    );
+    if (folder.isEmpty) return false;
+    for (final topicId in remoteTopics) {
+      final topic = await _database.query(
+        'collections',
+        columns: ['id'],
+        where: "id = ? AND kind = 'topic' AND deleted_at IS NULL",
+        whereArgs: [topicId],
+        limit: 1,
+      );
+      if (topic.isEmpty) return false;
+    }
+    final noteId = entry['note_id'] as String?;
+    if (noteId != null) {
+      final note = await _database.query(
+        'items',
+        columns: ['id'],
+        where: 'id = ? AND deleted_at IS NULL',
+        whereArgs: [noteId],
+        limit: 1,
+      );
+      if (note.isEmpty) return false;
+    }
+    await _database.transaction((transaction) async {
+      await transaction.update(
+        'photos',
+        {
+          'folder_id': entry['folder_id'],
+          'note_id': noteId,
+          'updated_at': remoteAt,
+        },
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+      await transaction.delete(
+        'photo_topics',
+        where: 'photo_id = ?',
+        whereArgs: [id],
+      );
+      for (final topicId in remoteTopics) {
+        await transaction.insert('photo_topics', {
+          'photo_id': id,
+          'topic_id': topicId,
+        });
+      }
+    });
+    return true;
+  }
+
+  /// Counts shown on the About page. Locked private folders are left out.
+  Future<({int notes, int neverEdited, int photos, int namedPhotos, int inBin})>
+  aboutStats() async {
+    const unlocked = '''
+      NOT EXISTS (
+        SELECT 1 FROM collections cf
+        WHERE cf.id = folder_id AND cf.kind = 'folder'
+          AND cf.deleted_at IS NULL AND cf.is_locked = 1
+      )
+    ''';
+    int count(List<Map<String, Object?>> rows) =>
+        (rows.single['total'] as int?) ?? 0;
+    final notes = count(
+      await _database.rawQuery(
+        'SELECT COUNT(*) AS total FROM items WHERE deleted_at IS NULL AND $unlocked',
+      ),
+    );
+    final neverEdited = count(
+      await _database.rawQuery(
+        'SELECT COUNT(*) AS total FROM items WHERE deleted_at IS NULL AND updated_at <= created_at AND $unlocked',
+      ),
+    );
+    final photos = count(
+      await _database.rawQuery(
+        'SELECT COUNT(*) AS total FROM photos WHERE deleted_at IS NULL AND $unlocked',
+      ),
+    );
+    final namedPhotos = count(
+      await _database.rawQuery('''
+        SELECT COUNT(DISTINCT p.id) AS total FROM photos p
+        JOIN photo_topics t ON t.photo_id = p.id
+        WHERE p.deleted_at IS NULL AND p.note_id IS NULL
+      '''),
+    );
+    final binNotes = count(
+      await _database.rawQuery('SELECT COUNT(*) AS total FROM recycle_bin'),
+    );
+    final binPhotos = count(
+      await _database.rawQuery(
+        'SELECT COUNT(*) AS total FROM photos WHERE deleted_at IS NOT NULL AND bin_local = 1',
+      ),
+    );
+    return (
+      notes: notes,
+      neverEdited: neverEdited,
+      photos: photos,
+      namedPhotos: namedPhotos,
+      inBin: binNotes + binPhotos,
+    );
+  }
+
+  /// "Year in review" numbers for the About page, counted on this device.
+  /// Private folders are left out.
+  Future<PactReview> reviewStats() async {
+    const unlocked = '''
+      NOT EXISTS (
+        SELECT 1 FROM collections cf
+        WHERE cf.id = i.folder_id AND cf.kind = 'folder'
+          AND cf.deleted_at IS NULL AND cf.is_locked = 1
+      )
+    ''';
+    final notes = await _database.rawQuery(
+      'SELECT i.created_at, length(i.body) AS size FROM items i '
+      'WHERE i.deleted_at IS NULL AND $unlocked',
+    );
+    final byDay = <String, int>{};
+    var longest = 0;
+    for (final row in notes) {
+      final local = DateTime.fromMillisecondsSinceEpoch(
+        row['created_at'] as int,
+        isUtc: true,
+      ).toLocal();
+      const days = [
+        'Monday',
+        'Tuesday',
+        'Wednesday',
+        'Thursday',
+        'Friday',
+        'Saturday',
+        'Sunday',
+      ];
+      final day = days[local.weekday - 1];
+      byDay[day] = (byDay[day] ?? 0) + 1;
+      final size = row['size'] as int? ?? 0;
+      if (size > longest) longest = size;
+    }
+    String? busiestDay;
+    var busiestCount = 0;
+    byDay.forEach((day, count) {
+      if (count > busiestCount) {
+        busiestDay = day;
+        busiestCount = count;
+      }
+    });
+    final topic = await _database.rawQuery('''
+      SELECT c.name AS name, COUNT(*) AS uses FROM item_topics t
+      JOIN items i ON i.id = t.item_id
+      JOIN collections c ON c.id = t.topic_id
+      WHERE i.deleted_at IS NULL AND c.deleted_at IS NULL AND $unlocked
+      GROUP BY c.id ORDER BY uses DESC, c.name_key ASC LIMIT 1
+    ''');
+    final neverOpened = await _database.rawQuery(
+      'SELECT COUNT(*) AS total FROM items i '
+      'WHERE i.deleted_at IS NULL AND $unlocked '
+      'AND NOT EXISTS (SELECT 1 FROM note_opens o WHERE o.item_id = i.id)',
+    );
+    final counters = {
+      for (final row in await _database.query('local_counters'))
+        row['key'] as String: row['value'] as int,
+    };
+    final photos = await _database.rawQuery('''
+      SELECT COUNT(*) AS total,
+        SUM(CASE WHEN p.note_id IS NULL AND NOT EXISTS (
+          SELECT 1 FROM photo_topics t WHERE t.photo_id = p.id
+        ) THEN 1 ELSE 0 END) AS unnamed
+      FROM photos p WHERE p.deleted_at IS NULL
+    ''');
+    final folders = await _database.rawQuery(
+      "SELECT COUNT(*) AS total FROM collections WHERE kind = 'folder' AND deleted_at IS NULL",
+    );
+    return PactReview(
+      notes: notes.length,
+      busiestDay: busiestDay,
+      busiestDayCount: busiestCount,
+      longestNote: longest,
+      topTopic: topic.isEmpty ? null : topic.single['name'] as String,
+      topTopicUses: topic.isEmpty ? 0 : topic.single['uses'] as int,
+      neverOpened: (neverOpened.single['total'] as int?) ?? 0,
+      openTrackingSince: counters['open_tracking_since'] == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(
+              counters['open_tracking_since']!,
+              isUtc: true,
+            ),
+      deleted: counters['deleted'] ?? 0,
+      restored: counters['restored'] ?? 0,
+      photos: (photos.single['total'] as int?) ?? 0,
+      unnamedPhotos: (photos.single['unnamed'] as int?) ?? 0,
+      folders: (folders.single['total'] as int?) ?? 0,
+    );
+  }
+
+  /// Searchable text kept for a photo (empty when none).
+  Future<String> photoText(String id) async {
+    final rows = await _database.query(
+      'photos',
+      columns: ['ocr_text'],
+      where: 'id = ?',
+      whereArgs: [id],
+      limit: 1,
+    );
+    return rows.isEmpty ? '' : (rows.single['ocr_text'] as String? ?? '');
+  }
+
+  /// Active standalone photos that have no similarity fingerprint yet.
+  Future<List<LocalPhoto>> photosWithoutHash() async {
+    final rows = await _database.rawQuery('''
+      SELECT p.* FROM photos p
+      WHERE p.deleted_at IS NULL AND p.note_id IS NULL AND p.phash IS NULL
+      ORDER BY p.created_at DESC, p.id DESC
+    ''');
+    return _photosFromRows(rows);
+  }
+
+  Future<void> setPhotoHash(String id, String hash) async {
+    await _database.update(
+      'photos',
+      {'phash': hash},
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  /// Groups of photos whose fingerprints differ by at most [maxDistance] of 64
+  /// bits. Locked-folder photos are never grouped.
+  Future<List<List<LocalPhoto>>> similarPhotoGroups({
+    int maxDistance = 6,
+  }) async {
+    final rows = await _database.rawQuery('''
+      SELECT p.* FROM photos p
+      WHERE p.deleted_at IS NULL AND p.note_id IS NULL AND p.phash IS NOT NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM collections cf
+          WHERE cf.id = p.folder_id AND cf.kind = 'folder'
+            AND cf.deleted_at IS NULL AND cf.is_locked = 1
+        )
+      ORDER BY p.created_at ASC, p.id ASC
+    ''');
+    final hashes = <List<int>>[];
+    for (final row in rows) {
+      final parts = (row['phash'] as String).split(':');
+      hashes.add([
+        int.tryParse(parts.first, radix: 16) ?? 0,
+        int.tryParse(parts.length > 1 ? parts[1] : '0', radix: 16) ?? 0,
+      ]);
+    }
+    int bits(int value) {
+      var v = value & 0xffffffff;
+      var count = 0;
+      while (v != 0) {
+        v &= v - 1;
+        count++;
+      }
+      return count;
+    }
+
+    final parent = List<int>.generate(rows.length, (i) => i);
+    int find(int i) {
+      while (parent[i] != i) {
+        parent[i] = parent[parent[i]];
+        i = parent[i];
+      }
+      return i;
+    }
+
+    for (var i = 0; i < rows.length; i++) {
+      for (var j = i + 1; j < rows.length; j++) {
+        if (bits(hashes[i][0] ^ hashes[j][0]) +
+                bits(hashes[i][1] ^ hashes[j][1]) <=
+            maxDistance) {
+          parent[find(j)] = find(i);
+        }
+      }
+    }
+    final photos = await _photosFromRows(rows);
+    final groups = <int, List<LocalPhoto>>{};
+    for (var i = 0; i < rows.length; i++) {
+      (groups[find(i)] ??= <LocalPhoto>[]).add(photos[i]);
+    }
+    return [
+      for (final group in groups.values)
+        if (group.length > 1) group,
+    ];
+  }
+
+  /// Stores text found by Scan for text so the photo can be searched. The text
+  /// stays on this device. Empty text clears it.
+  Future<void> setPhotoText(String id, String text) async {
+    final clean = text.trim();
+    await _database.update(
+      'photos',
+      {
+        'ocr_text': clean.isEmpty
+            ? null
+            : (clean.length > 20000 ? clean.substring(0, 20000) : clean),
+      },
+      where: 'id = ? AND deleted_at IS NULL',
+      whereArgs: [id],
+    );
+  }
+
+  /// Moves a photo to [folderId] and makes [name] its unique topic. An empty
+  /// name clears the topic so the photo shows its file name again.
+  ///
+  /// Folder and topic changes are saved as a new photo ID (the old ID becomes a
+  /// deletion record) because paired devices only compare photo IDs, not edits.
+  /// Returns the photo as it exists afterwards; its ID changes when anything
+  /// changed.
+  Future<LocalPhoto> organizePhotoNamed(
+    String id, {
+    required String folderId,
+    required String name,
+  }) async {
+    final old = await activePhotoById(id);
+    if (old == null) throw StateError('Photo is missing.');
+    if (old.noteId != null) {
+      throw StateError('This photo belongs to a note. Move the note instead.');
+    }
+    final folder = await _database.query(
+      'collections',
+      columns: ['id'],
+      where: "id = ? AND kind = 'folder' AND deleted_at IS NULL",
+      whereArgs: [folderId],
+      limit: 1,
+    );
+    if (folder.isEmpty) throw StateError('Folder is missing.');
+    var topicIds = <String>[];
+    if (name.trim().isNotEmpty) {
+      final topicName = _collectionName(name);
+      // Topic names are unique across every folder.
+      final existing = await _database.query(
+        'collections',
+        columns: ['id', 'parent_folder_id'],
+        where: "kind = 'topic' AND name_key = ? AND deleted_at IS NULL",
+        whereArgs: [topicName.toLowerCase()],
+        limit: 1,
+      );
+      if (existing.isNotEmpty) {
+        final topicId = existing.single['id'] as String;
+        final ownTopic = old.topicIds.contains(topicId);
+        if (await topicHasPhoto(topicId, exceptPhotoId: id) ||
+            (!ownTopic && await topicHasNote(topicId))) {
+          throw StateError(
+            'The name "$topicName" is already used by another photo or note. Topic names are unique everywhere. Choose a different name.',
+          );
+        }
+        final parent =
+            existing.single['parent_folder_id'] as String? ?? inboxFolderId;
+        if (parent != folderId) await _moveTopicToFolder(topicId, folderId);
+        topicIds = [topicId];
+      } else {
+        String? reusable;
+        for (final candidate in old.topicIds) {
+          final live = await _database.query(
+            'collections',
+            columns: ['id'],
+            where: "id = ? AND kind = 'topic' AND deleted_at IS NULL",
+            whereArgs: [candidate],
+            limit: 1,
+          );
+          if (live.isEmpty) continue;
+          if (!await topicHasNote(candidate) &&
+              !await topicHasPhoto(candidate, exceptPhotoId: id)) {
+            reusable = candidate;
+            break;
+          }
+        }
+        if (reusable != null) {
+          await renameCollection(reusable, topicName);
+          await _moveTopicToFolder(reusable, folderId);
+          topicIds = [reusable];
+        } else {
+          topicIds = [
+            (await createCollection(
+              'topic',
+              topicName,
+              parentFolderId: folderId,
+            )).id,
+          ];
+        }
+      }
+    }
+    final sameTopics =
+        old.topicIds.length == topicIds.length &&
+        old.topicIds.every(topicIds.contains);
+    if (old.folderId == folderId && sameTopics) return old;
+    final moved = await _rehomePhoto(
+      old,
+      folderId: folderId,
+      topicIds: topicIds,
+    );
+    // A topic that only named this photo is no longer needed.
+    for (final oldTopic in old.topicIds) {
+      if (topicIds.contains(oldTopic)) continue;
+      try {
+        if (!await topicHasNote(oldTopic) && !await topicHasPhoto(oldTopic)) {
+          await deleteCollection(oldTopic);
+        }
+      } catch (_) {
+        // An unused leftover topic is harmless; the photo move already worked.
+      }
+    }
+    return moved;
+  }
+
+  /// Copies [old] to a new photo ID with a new folder and topics, then turns
+  /// the old ID into a deletion record and removes its file.
+  Future<LocalPhoto> _rehomePhoto(
+    LocalPhoto old, {
+    required String folderId,
+    required List<String> topicIds,
+  }) async {
+    final source = File(_photoPath(old.id));
+    if (!await source.exists()) throw StateError('Photo file is missing.');
+    final newId = _newId();
+    final copy = File(_photoPath(newId));
+    await source.copy(copy.path);
+    try {
+      await _database.transaction((transaction) async {
+        final rows = await transaction.query(
+          'photos',
+          where: 'id = ? AND deleted_at IS NULL',
+          whereArgs: [old.id],
+          limit: 1,
+        );
+        if (rows.isEmpty) throw StateError('Photo is missing.');
+        for (final topicId in topicIds) {
+          final taken = await transaction.rawQuery(
+            '''
+            SELECT 1 FROM photo_topics t JOIN photos p ON p.id = t.photo_id
+            WHERE t.topic_id = ? AND p.deleted_at IS NULL AND p.note_id IS NULL AND p.id != ?
+            LIMIT 1
+            ''',
+            [topicId, old.id],
+          );
+          if (taken.isNotEmpty) {
+            throw StateError(
+              'Another photo already uses this name. Choose a different name.',
+            );
+          }
+        }
+        await transaction.insert('photos', {
+          'id': newId,
+          'name': old.name,
+          'mime_type': old.mimeType,
+          'byte_length': old.byteLength,
+          'sha256_hex': old.sha256Hex,
+          'created_at': old.createdAt.millisecondsSinceEpoch,
+          'folder_id': folderId,
+          'note_id': old.noteId,
+          'ocr_text': rows.single['ocr_text'],
+          'phash': rows.single['phash'],
+          'updated_at': _nowMs,
+        });
+        for (final topicId in topicIds) {
+          await transaction.insert('photo_topics', {
+            'photo_id': newId,
+            'topic_id': topicId,
+          });
+        }
+        await transaction.update(
+          'photos',
+          {
+            'deleted_at': DateTime.now().toUtc().millisecondsSinceEpoch,
+            'bin_local': 0,
+          },
+          where: 'id = ?',
+          whereArgs: [old.id],
+        );
+      });
+    } catch (_) {
+      if (await copy.exists()) await copy.delete();
+      rethrow;
+    }
+    if (await source.exists()) await source.delete();
+    return (await activePhotoById(newId))!;
+  }
+
+  /// Saves edited pixels (for example an enhanced copy) as the same photo from
+  /// the user's point of view: the new file keeps the old photo's folder, name,
+  /// topic, note and searchable text, and the original moves to this device's
+  /// Bin so the edit can be undone.
+  Future<PhotoImportResult> replacePhotoContent(
+    String oldId,
+    Stream<List<int>> bytes,
+  ) async {
+    final rows = await _database.query(
+      'photos',
+      where: 'id = ? AND deleted_at IS NULL',
+      whereArgs: [oldId],
+      limit: 1,
+    );
+    if (rows.isEmpty) throw StateError('Photo is missing.');
+    final old = await _photoFromRow(rows.single);
+    final imported = await importPhoto(
+      old.name,
+      bytes,
+      folderId: old.folderId,
+      noteId: old.noteId,
+    );
+    if (imported.alreadyPresent) return imported;
+    final newId = imported.photo.id;
+    try {
+      await movePhotoToBin(oldId);
+      await organizePhoto(
+        newId,
+        folderId: old.folderId,
+        topicIds: old.topicIds,
+        enforceNames: false,
+      );
+      await _database.update(
+        'photos',
+        {'ocr_text': rows.single['ocr_text']},
+        where: 'id = ?',
+        whereArgs: [newId],
+      );
+    } catch (_) {
+      await _database.update(
+        'photos',
+        {'deleted_at': null, 'bin_local': 0},
+        where: 'id = ?',
+        whereArgs: [oldId],
+      );
+      await movePhotoToBin(newId);
+      await deletePhotoForever(newId);
+      rethrow;
+    }
+    return PhotoImportResult(
+      (await activePhotoById(newId))!,
+      alreadyPresent: false,
+    );
+  }
+
+  Future<void> movePhotoToBin(String id) async {
+    final moved = await _database.update(
       'photos',
       {
         'deleted_at': DateTime.now().toUtc().millisecondsSinceEpoch,
@@ -3010,9 +4078,15 @@ class LocalItemRepository implements ItemStore {
       where: 'id = ? AND deleted_at IS NULL',
       whereArgs: [id],
     );
+    await _bumpCounter('deleted', moved);
   }
 
   Future<void> restorePhotoFromBin(String id) async {
+    await _restorePhotoFromBin(id);
+    await _bumpCounter('restored');
+  }
+
+  Future<void> _restorePhotoFromBin(String id) async {
     final rows = await _database.query(
       'photos',
       where: 'id = ? AND deleted_at IS NOT NULL AND bin_local = 1',
@@ -3028,6 +4102,13 @@ class LocalItemRepository implements ItemStore {
     try {
       await _database.transaction((transaction) async {
         final row = rows.single;
+        final savedFolder = await transaction.query(
+          'collections',
+          columns: ['id'],
+          where: "id = ? AND kind = 'folder' AND deleted_at IS NULL",
+          whereArgs: [row['folder_id']],
+          limit: 1,
+        );
         await transaction.insert('photos', {
           'id': newId,
           'name': row['name'],
@@ -3035,7 +4116,8 @@ class LocalItemRepository implements ItemStore {
           'byte_length': row['byte_length'],
           'sha256_hex': row['sha256_hex'],
           'created_at': DateTime.now().toUtc().millisecondsSinceEpoch,
-          'folder_id': row['folder_id'],
+          'folder_id': savedFolder.isEmpty ? inboxFolderId : row['folder_id'],
+          'updated_at': _nowMs,
         });
         final topics = await transaction.query(
           'photo_topics',
@@ -3044,6 +4126,15 @@ class LocalItemRepository implements ItemStore {
           whereArgs: [id],
         );
         for (final topic in topics) {
+          final taken = await transaction.rawQuery(
+            '''
+            SELECT 1 FROM photo_topics t JOIN photos p ON p.id = t.photo_id
+            WHERE t.topic_id = ? AND p.deleted_at IS NULL AND p.note_id IS NULL AND p.id != ?
+            LIMIT 1
+            ''',
+            [topic['topic_id'], newId],
+          );
+          if (taken.isNotEmpty) continue;
           await transaction.insert('photo_topics', {
             'photo_id': newId,
             'topic_id': topic['topic_id'],
@@ -3072,6 +4163,44 @@ class LocalItemRepository implements ItemStore {
     );
     final file = File(_photoPath(id));
     if (await file.exists()) await file.delete();
+  }
+
+  /// Permanently removes every photo recovery copy held in this device's Bin.
+  Future<int> emptyPhotoBin() async {
+    final rows = await _database.query(
+      'photos',
+      columns: ['id'],
+      where: 'deleted_at IS NOT NULL AND bin_local = 1',
+    );
+    for (final row in rows) {
+      await deletePhotoForever(row['id'] as String);
+    }
+    return rows.length;
+  }
+
+  /// Restores every visible Bin photo as a new photo. A photo that cannot be
+  /// restored (for example, a missing file) stays in the Bin.
+  Future<int> restoreAllPhotosFromBin() async {
+    final rows = await _database.rawQuery('''
+      SELECT p.id FROM photos p
+      WHERE p.deleted_at IS NOT NULL AND p.bin_local = 1
+        AND NOT EXISTS (
+          SELECT 1 FROM collections cf
+          WHERE cf.id = p.folder_id AND cf.kind = 'folder'
+            AND cf.deleted_at IS NULL AND cf.is_locked = 1
+        )
+      ORDER BY p.deleted_at ASC, p.id ASC
+    ''');
+    var restored = 0;
+    for (final row in rows) {
+      try {
+        await restorePhotoFromBin(row['id'] as String);
+        restored++;
+      } catch (_) {
+        continue;
+      }
+    }
+    return restored;
   }
 
   Future<void> purgeExpiredPhotos({DateTime? now}) async {
@@ -3128,29 +4257,23 @@ class LocalItemRepository implements ItemStore {
     DatabaseExecutor executor,
     String kind,
     String name,
-    String? exceptId, {
-    String? parentFolderId,
-  }) async {
+    String? exceptId,
+  ) async {
     final existing = await executor.query(
       'collections',
       columns: ['id'],
-      where: kind == 'topic'
-          ? "kind = ? AND COALESCE(parent_folder_id, 'inbox') = ? AND name_key = ? AND deleted_at IS NULL"
-                '${exceptId == null ? '' : ' AND id != ?'}'
-          : 'kind = ? AND name_key = ? AND deleted_at IS NULL'
-                '${exceptId == null ? '' : ' AND id != ?'}',
-      whereArgs: kind == 'topic'
-          ? [
-              kind,
-              parentFolderId ?? inboxFolderId,
-              name.toLowerCase(),
-              ?exceptId,
-            ]
-          : [kind, name.toLowerCase(), ?exceptId],
+      where:
+          'kind = ? AND name_key = ? AND deleted_at IS NULL'
+          '${exceptId == null ? '' : ' AND id != ?'}',
+      whereArgs: [kind, name.toLowerCase(), ?exceptId],
       limit: 1,
     );
     if (existing.isNotEmpty) {
-      throw ArgumentError('A $kind with this name already exists.');
+      throw ArgumentError(
+        kind == 'topic'
+            ? 'A topic with this name already exists. Topic names are unique across all folders.'
+            : 'A $kind with this name already exists.',
+      );
     }
   }
 
@@ -3182,13 +4305,7 @@ class LocalItemRepository implements ItemStore {
           throw StateError('Choose an existing parent folder for this topic.');
         }
       }
-      await _ensureUniqueCollectionName(
-        transaction,
-        kind,
-        clean,
-        null,
-        parentFolderId: resolvedParent,
-      );
+      await _ensureUniqueCollectionName(transaction, kind, clean, null);
       await transaction.insert('collections', {
         'id': id,
         'kind': kind,
@@ -3266,14 +4383,7 @@ class LocalItemRepository implements ItemStore {
       );
       if (rows.isEmpty) throw StateError('This folder or topic is gone.');
       final kind = rows.single['kind'] as String;
-      final parentId = rows.single['parent_folder_id'] as String?;
-      await _ensureUniqueCollectionName(
-        transaction,
-        kind,
-        clean,
-        id,
-        parentFolderId: parentId,
-      );
+      await _ensureUniqueCollectionName(transaction, kind, clean, id);
       await transaction.update(
         'collections',
         {
@@ -3326,7 +4436,7 @@ class LocalItemRepository implements ItemStore {
         }
         await transaction.update(
           'photos',
-          {'folder_id': inboxFolderId},
+          {'folder_id': inboxFolderId, 'updated_at': _nowMs},
           where: 'folder_id = ? AND deleted_at IS NULL',
           whereArgs: [id],
         );
@@ -3346,6 +4456,7 @@ class LocalItemRepository implements ItemStore {
             where: 'topic_id = ?',
             whereArgs: [topicId],
           );
+          await _touchPhotosOfTopic(transaction, topicId);
           await transaction.delete(
             'photo_topics',
             where: 'topic_id = ?',
@@ -3379,6 +4490,7 @@ class LocalItemRepository implements ItemStore {
           where: 'topic_id = ?',
           whereArgs: [id],
         );
+        await _touchPhotosOfTopic(transaction, id);
         await transaction.delete(
           'photo_topics',
           where: 'topic_id = ?',
@@ -3465,7 +4577,7 @@ class LocalItemRepository implements ItemStore {
       );
       await transaction.update(
         'photos',
-        {'folder_id': folderId},
+        {'folder_id': folderId, 'updated_at': _nowMs},
         where: 'note_id = ? AND deleted_at IS NULL',
         whereArgs: [itemId],
       );
@@ -3500,6 +4612,10 @@ class LocalItemRepository implements ItemStore {
         columns: ['topic_id'],
         where: 'item_id = ?',
         whereArgs: [itemId],
+      );
+      await _rejectPhotoNamedTopics(
+        transaction,
+        selected.where((id) => !old.any((row) => row['topic_id'] == id)),
       );
       if (old.map((row) => row['topic_id']).toSet().containsAll(selected) &&
           old.length == selected.length) {
@@ -3578,6 +4694,12 @@ class LocalItemRepository implements ItemStore {
         where: 'item_id = ?',
         whereArgs: [itemId],
       );
+      await _rejectPhotoNamedTopics(
+        transaction,
+        selected.where(
+          (topicId) => !oldTopics.any((row) => row['topic_id'] == topicId),
+        ),
+      );
       if (item.single['folder_id'] == folderId &&
           oldTopics.length == selected.length &&
           oldTopics.every((row) => selected.contains(row['topic_id']))) {
@@ -3597,7 +4719,7 @@ class LocalItemRepository implements ItemStore {
       );
       await transaction.update(
         'photos',
-        {'folder_id': folderId},
+        {'folder_id': folderId, 'updated_at': _nowMs},
         where: 'note_id = ? AND deleted_at IS NULL',
         whereArgs: [itemId],
       );
@@ -3680,6 +4802,7 @@ class LocalItemRepository implements ItemStore {
         );
         if (topic.isEmpty) throw StateError('Choose an available topic.');
       }
+      await _rejectPhotoNamedTopics(transaction, topicIds);
       await transaction.insert('items', {
         'id': id,
         'kind': 'text',
@@ -4038,6 +5161,11 @@ class LocalItemRepository implements ItemStore {
 
   @override
   Future<void> delete(String id) async {
+    await _deleteNote(id);
+    await _bumpCounter('deleted');
+  }
+
+  Future<void> _deleteNote(String id) async {
     await _database.transaction((transaction) async {
       final current = await transaction.query(
         'items',
@@ -4107,6 +5235,12 @@ class LocalItemRepository implements ItemStore {
 
   @override
   Future<LocalItem> restoreFromBin(String id) async {
+    final restored = await _restoreNoteFromBin(id);
+    await _bumpCounter('restored');
+    return restored;
+  }
+
+  Future<LocalItem> _restoreNoteFromBin(String id) async {
     await purgeExpiredBin();
     return _database.transaction((transaction) async {
       final rows = await transaction.query(
@@ -4155,7 +5289,7 @@ class LocalItemRepository implements ItemStore {
   @override
   Future<int> restoreAllFromBin() async {
     await purgeExpiredBin();
-    return _database.transaction((transaction) async {
+    final restoredNotes = await _database.transaction((transaction) async {
       final rows = await transaction.rawQuery('''
         SELECT b.* FROM recycle_bin b
         WHERE NOT EXISTS (
@@ -4196,6 +5330,9 @@ class LocalItemRepository implements ItemStore {
       }
       return rows.length;
     });
+    await _bumpCounter('restored', restoredNotes);
+    final restoredPhotos = await restoreAllPhotosFromBin();
+    return restoredNotes + restoredPhotos;
   }
 
   @override
@@ -4211,7 +5348,10 @@ class LocalItemRepository implements ItemStore {
   }
 
   @override
-  Future<void> emptyBin() async => _database.delete('recycle_bin');
+  Future<void> emptyBin() async {
+    await _database.delete('recycle_bin');
+    await emptyPhotoBin();
+  }
 
   @override
   Future<void> close() => _database.close();
@@ -4227,4 +5367,37 @@ class LocalItemRepository implements ItemStore {
     return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-'
         '${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
   }
+}
+
+/// Numbers for the About page's year in review. Counted on this device.
+class PactReview {
+  const PactReview({
+    required this.notes,
+    required this.busiestDay,
+    required this.busiestDayCount,
+    required this.longestNote,
+    required this.topTopic,
+    required this.topTopicUses,
+    required this.neverOpened,
+    required this.openTrackingSince,
+    required this.deleted,
+    required this.restored,
+    required this.photos,
+    required this.unnamedPhotos,
+    required this.folders,
+  });
+
+  final int notes;
+  final String? busiestDay;
+  final int busiestDayCount;
+  final int longestNote;
+  final String? topTopic;
+  final int topTopicUses;
+  final int neverOpened;
+  final DateTime? openTrackingSince;
+  final int deleted;
+  final int restored;
+  final int photos;
+  final int unnamedPhotos;
+  final int folders;
 }

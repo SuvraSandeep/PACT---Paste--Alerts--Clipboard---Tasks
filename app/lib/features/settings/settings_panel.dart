@@ -129,6 +129,81 @@ class SettingsPanel extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 24),
+            Text('PHOTOS', style: theme.textTheme.labelLarge),
+            const SizedBox(height: 8),
+            Card.outlined(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SwitchListTile(
+                    key: const Key('settings-auto-scan'),
+                    secondary: const Icon(Icons.document_scanner_outlined),
+                    title: const Text('Read text from new photos'),
+                    subtitle: const Text(
+                      'Android only. Runs on this device after you save a photo, so search can find its words. Off by default.',
+                    ),
+                    value: appearance.settings.autoScanPhotos,
+                    onChanged: (value) => _change(
+                      context,
+                      () => appearance.setAutoScanPhotos(value),
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  Padding(
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Text scanning script',
+                          style: theme.textTheme.titleMedium,
+                        ),
+                        const SizedBox(height: 4),
+                        const Text(
+                          'Pick the writing system in your photos. Latin covers English and most European languages.',
+                        ),
+                        const SizedBox(height: 8),
+                        DropdownButton<PactOcrScript>(
+                          key: const Key('settings-ocr-script'),
+                          value: appearance.settings.ocrScript,
+                          onChanged: (value) {
+                            if (value != null) {
+                              _change(
+                                context,
+                                () => appearance.setOcrScript(value),
+                              );
+                            }
+                          },
+                          items: const [
+                            DropdownMenuItem(
+                              value: PactOcrScript.latin,
+                              child: Text('Latin (English, Spanish, …)'),
+                            ),
+                            DropdownMenuItem(
+                              value: PactOcrScript.devanagari,
+                              child: Text('Devanagari (Hindi, Marathi, …)'),
+                            ),
+                            DropdownMenuItem(
+                              value: PactOcrScript.chinese,
+                              child: Text('Chinese'),
+                            ),
+                            DropdownMenuItem(
+                              value: PactOcrScript.japanese,
+                              child: Text('Japanese'),
+                            ),
+                            DropdownMenuItem(
+                              value: PactOcrScript.korean,
+                              child: Text('Korean'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 24),
             Text('DEVICES & RECOVERY', style: theme.textTheme.labelLarge),
             const SizedBox(height: 8),
             Card.outlined(
@@ -147,18 +222,52 @@ class SettingsPanel extends StatelessWidget {
                   ListTile(
                     leading: const Icon(Icons.delete_outline),
                     title: const Text('Recycle Bin'),
-                    subtitle: const Text(
-                      'Local only · recovery copies expire after 30 days.',
+                    subtitle: Text(
+                      'Local only · recovery copies are kept ${LocalItemRepository.binRetentionLabel}.',
                     ),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: openBin,
                   ),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                    child: Row(
+                      children: [
+                        const Expanded(
+                          child: Text(
+                            'Keep Bin items for (a shorter time removes older items at the next check)',
+                          ),
+                        ),
+                        DropdownButton<int>(
+                          key: const Key('settings-bin-days'),
+                          value: appearance.settings.binDays,
+                          onChanged: (value) {
+                            if (value != null) {
+                              _change(
+                                context,
+                                () => appearance.setBinDays(value),
+                              );
+                            }
+                          },
+                          items: const [
+                            DropdownMenuItem(value: 7, child: Text('7 days')),
+                            DropdownMenuItem(value: 30, child: Text('30 days')),
+                            DropdownMenuItem(value: 90, child: Text('90 days')),
+                            DropdownMenuItem(value: 365, child: Text('1 year')),
+                            DropdownMenuItem(
+                              value: 3650,
+                              child: Text('Until I empty it'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
                   const Divider(height: 1),
                   ListTile(
                     leading: const Icon(Icons.backup_outlined),
-                    title: const Text('Encrypted notes backup'),
+                    title: const Text('Encrypted backup'),
                     subtitle: const Text(
-                      'Save or restore notes with your own passphrase.',
+                      'Save or restore notes and photos (up to 200 MB) with your own passphrase.',
                     ),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => Navigator.push<void>(
@@ -203,7 +312,12 @@ class SettingsPanel extends StatelessWidget {
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.push<void>(
                   context,
-                  MaterialPageRoute(builder: (_) => const AboutRealmPage()),
+                  MaterialPageRoute(
+                    builder: (_) => AboutRealmPage(
+                      appearance: appearance,
+                      openRepository: openRepository,
+                    ),
+                  ),
                 ),
               ),
             ),

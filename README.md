@@ -1,41 +1,29 @@
 # PACT — Personal Archive & Collaboration Tool
 
-PACT is a local-first Android and Windows capture app for notes, photos and To-Do lists. It stores data on the device and supports explicit sync between paired devices on reachable Wi-Fi or a hotspot. A separate PACT Web preview is available for browser sessions.
+PACT is a local-first Android and Windows app for notes and photos. It stores your archive on your device and can sync with another approved PACT device over reachable Wi-Fi or a hotspot. [PACT Web](https://pact-web-preview.suvra-stg.workers.dev) is a separate browser preview with an explicit approval flow.
 
-**Current public candidate: v16.2.0-preview.1 (experimental Android preview).** The v16.0.1 APK hid its camera control in a layout the real app does not show. The new signed Android APK exposes **Scan document**, **Take photo**, and **Open files** in Notes and Photos. Scanning uses document crop/cleanup and an editable Latin OCR draft. Local widget tests, analysis, and the signed APK build passed; physical Android update, camera/OCR, cross-device sync and browser permission flows still need device acceptance. Windows Store signing is pending. [Status and known limits](docs/STATUS.md).
+## Download the experimental v16.3 preview
 
-## Get started
+Get the [v16.3.0 public prerelease](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v16.3.0-preview.1):
 
-1. Download the signed Android APK from the v16.2 public prerelease and compare its SHA-256 hash with the release checksum file. The older [v16.0.1 Windows ZIP](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v16.0.1-preview.1) remains **unsigned** and may be blocked on protected PCs.
-2. On Android, install the APK **over** the existing signed PACT app. Do not uninstall or clear data if installation fails; record the error. A Store-certified Windows MSIX is not available yet.
-3. Create a disposable note. For local sync, put both devices on reachable Wi-Fi or a hotspot. On one device choose **Show code on this device**; on the other choose **Find my device**. Select its name, enter the six-character short code, compare all 12 safety digits on both, and confirm on both. Use **Sync and verify** while both apps are open; confirm the item appears on both devices.
-4. For browser testing, open [PACT Web](https://pact-web-preview.suvra-stg.workers.dev) and follow the phone's Devices flow. Compare the full safety code before approving. This live site has passed reachability checks, but physical browser pairing and access-tier acceptance remain pending.
+- **Android:** `PACT-Android-v16.3.0-preview.1-signed.apk` (`16.3.0+42`). The original PACT signing certificate and increased versionCode support updating an existing signed PACT installation. Install over the existing app; do not uninstall or clear data if an update fails.
+- **Windows:** `PACT-Windows-v16.3.0-preview.1-unsigned.zip`. Extract the whole ZIP, then open `pact.exe`. It is **unsigned** and Windows Smart App Control or company policy may block it. A trusted Store-certified MSIX is still pending. A batch launcher or local self-signature does not solve that block.
+- **Integrity:** compare downloaded files with `SHA256SUMS.txt` in the release.
 
-Use fake notes and disposable photos while testing. Keep real credentials out of the preview Vault pending device and security acceptance. [Detailed installation and test steps](docs/RELEASES.md).
+Use disposable content for testing. Real device acceptance for camera/OCR, photo enhancement, in-place Android update, sync and Windows installation is pending. This is an experimental competition preview, not a certified Store release.
 
-## Candidate features
+## What is in this version
 
-| Area | Present in v16.2.0 source | Acceptance status |
-| --- | --- | --- |
-| Notes | Local notes, folders and Topics, collapsed by default; full-window editing and `.txt` open/export | Focused UI tests passed before the Gradle-only build fixes; physical navigation pending. The field still says “Topic (Note name),” not Title |
-| To-Do | Separate section with per-line completion | Automated tests passed; physical test pending |
-| Photos and camera | Import/attach photos; Android Notes/Photos show Scan document, Take photo, Open files; editable Latin OCR draft | Original-key signed APK and shell-layout regression passed; camera/scanner/OCR physical test pending. Photos still shows photo-bearing note cards as well as photos |
-| Device sync | Automatic nearby search from Find my device, short-code and safety-code confirmation, explicit Sync and verify | Two-device v16.2 acceptance pending; network isolation/firewalls can block discovery; full-link/manual-address fallback available |
-| Help | Skippable first-run tour, contextual section help after Settings, replayable guides | Widget tests passed; phone and Windows usability test pending |
-| PACT Web | Live Worker, QR session flow and selectable access modes | Deployment verified; phone/browser approval, refresh, review and revoke pending physical acceptance |
-| Vault, clipboard and NFC | Preview paths in the source | Security/device acceptance pending; use only fake data |
+- Local notes with folders and unique titles, plus photos visible in Notes and Photos.
+- Android photo capture, text scan from an opened photo, editing and enhancement controls, and an encrypted notes-and-photos backup.
+- Device pairing with a code and safety-code check; explicit sync and verification over the local network.
+- An optional PACT Web browser preview with owner-approved access scope.
+- Light, dark and additional themes; first-run guide and Help.
 
-Recycle Bin recovery copies stay on the device and expire after 30 days; they do not sync. Browser sessions require internet, and local device sync requires reachable Wi-Fi. PACT does not promise background sync, guaranteed reminders or trusted Windows installation.
+The older To-Do navigation was removed in v16.3; existing stored task data was not migrated into notes. The Windows ZIP is not code signed. See [release details](ops/release/V16_3_PREVIEW.md), [known status](docs/STATUS.md), [architecture](docs/ARCHITECTURE.md), [testing](docs/TESTING.md), and [security policy](SECURITY.md). PACT is all rights reserved; source is visible for competition review, with no open-source reuse license.
 
 ## Build from source
 
-The [Flutter app](app/) targets Android and Windows. The [Web Worker](web/) runs on Cloudflare Workers. CI pins Flutter 3.50.0 and Java 17. With the toolchain installed:
+Flutter 3.50.0 and Java 17 are used for the app. From `app/`, run `flutter pub get`, `flutter analyze`, and `flutter test --concurrency=1`. The signed Android release requires a protected key that is not in this repository. The PACT Web Worker is in `web/`; run `npm ci` and `npm test` there.
 
-```sh
-cd app
-flutter pub get
-flutter analyze
-flutter test --concurrency=1
-```
-
-For Web checks, run `npm ci` and `npm test` in `web/`. Android release signing uses a protected key outside this repository; a locally built debug APK will not update a signed PACT installation. The public v16.2 runtime app source matches the locally built private release source; the public app README differs, and one About test has a formatting-only change for CI. Web source is unchanged from v15.6. Public documentation and one repository-specific Web test use curated wording. See [architecture](docs/ARCHITECTURE.md), [testing](docs/TESTING.md), [release history](docs/RELEASE_HISTORY.md), [security policy](SECURITY.md) and [copyright notice](NOTICE.md). Source is visible for inspection; no open-source reuse license is granted.
+Local v16.3 Android and Windows release builds and Flutter analysis passed. The first Linux full test run passed 152 of 158 tests; About/theme widget layout checks and photo network sync require further investigation. Hosted CI did not allocate runners due the account Actions limit. Release notes and the checksum file identify the exact artifacts; physical testing is still open.

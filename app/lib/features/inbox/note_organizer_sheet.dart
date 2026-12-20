@@ -84,6 +84,13 @@ Future<bool> showNoteOrganizer(
     parentFolderId: folderId,
   );
   final selectedTopics = (await repository.topicIdsForItem(item.id)).toSet();
+  // A topic that names a photo cannot also be used by notes.
+  var photoNamed = <String>{};
+  try {
+    photoNamed = await repository.photoNamedTopicIds();
+  } catch (_) {
+    photoNamed = <String>{};
+  }
   if (!context.mounted) return false;
   return await showModalBottomSheet<bool>(
         context: context,
@@ -232,7 +239,11 @@ Future<bool> showNoteOrganizer(
                           spacing: 8,
                           runSpacing: 6,
                           children: [
-                            for (final topic in topics)
+                            for (final topic in topics.where(
+                              (topic) =>
+                                  !photoNamed.contains(topic.id) ||
+                                  selectedTopics.contains(topic.id),
+                            ))
                               FilterChip(
                                 key: Key('organizer-topic-${topic.id}'),
                                 label: Text('#${topic.name}'),
@@ -283,4 +294,169 @@ Future<bool> showNoteOrganizer(
         ),
       ) ??
       false;
+}
+
+String _organizerError(Object error) {
+  if (error is StateError) return error.message;
+  if (error is ArgumentError) return error.message.toString();
+  if (error is FormatException) return error.message;
+  return 'Something went wrong. Try again.';
+}
+
+/// Lets the person change a photo's folder and name. The name is stored as the
+/// photo's topic, and one topic can name only one photo or note. Returns the
+/// saved photo (its ID changes when it moves), or null when nothing changed.
+Future<LocalPhoto?> showPhotoOrganizer(
+  BuildContext context,
+  LocalItemRepository repository,
+  LocalPhoto photo,
+) async {
+  var folders = await repository.listCollections('folder');
+  var folderId = photo.folderId;
+  final allTopics = await repository.listCollections('topic');
+  final currentName = allTopics
+      .where((topic) => photo.topicIds.contains(topic.id))
+      .map((topic) => topic.name)
+      .firstOrNull;
+  final nameController = TextEditingController(text: currentName ?? '');
+  String? error;
+  var saving = false;
+  if (!context.mounted) return null;
+  return showModalBottomSheet<LocalPhoto>(
+    context: context,
+    isScrollControlled: true,
+    builder: (sheetContext) => StatefulBuilder(
+      builder: (sheetContext, update) {
+        return SafeArea(
+          child: Padding(
+            padding: EdgeInsets.fromLTRB(
+              20,
+              16,
+              20,
+              MediaQuery.viewInsetsOf(sheetContext).bottom + 20,
+            ),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxHeight: 520),
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  Text(
+                    'Organize photo',
+                    style: Theme.of(sheetContext).textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 8),
+                  const Text(
+                    'Choose a folder and give the photo a name. The name is its topic, so each photo needs its own.',
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      const Expanded(child: Text('Folder')),
+                      TextButton.icon(
+                        key: const Key('photo-organizer-new-folder'),
+                        onPressed: () async {
+                          final name = await askCollectionName(
+                            sheetContext,
+                            'folder',
+                          );
+                          if (name == null) return;
+                          try {
+                            final created = await repository.createCollection(
+                              'folder',
+                              name,
+                            );
+                            folders = await repository.listCollections(
+                              'folder',
+                            );
+                            update(() {
+                              folderId = created.id;
+                              error = null;
+                            });
+                          } catch (e) {
+                            update(() => error = _organizerError(e));
+                          }
+                        },
+                        icon: const Icon(Icons.add),
+                        label: const Text('New'),
+                      ),
+                    ],
+                  ),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      for (final folder in folders)
+                        ChoiceChip(
+                          key: Key('photo-organizer-folder-${folder.id}'),
+                          avatar: folder.isLocked
+                              ? const Icon(Icons.lock_outline, size: 15)
+                              : null,
+                          label: Text(folder.name),
+                          selected: folderId == folder.id,
+                          onSelected: (_) => update(() {
+                            folderId = folder.id;
+                            error = null;
+                          }),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  TextField(
+                    key: const Key('photo-organizer-name'),
+                    controller: nameController,
+                    maxLength: 60,
+                    decoration: const InputDecoration(
+                      labelText: 'Photo name (topic)',
+                      hintText: 'Leave empty to use the file name',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  if (error != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      error!,
+                      key: const Key('photo-organizer-error'),
+                      style: TextStyle(
+                        color: Theme.of(sheetContext).colorScheme.error,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  FilledButton(
+                    key: const Key('photo-organizer-save'),
+                    onPressed: saving
+                        ? null
+                        : () async {
+                            update(() {
+                              saving = true;
+                              error = null;
+                            });
+                            try {
+                              final moved = await repository.organizePhotoNamed(
+                                photo.id,
+                                folderId: folderId,
+                                name: nameController.text,
+                              );
+                              if (sheetContext.mounted) {
+                                Navigator.pop(sheetContext, moved);
+                              }
+                            } catch (e) {
+                              if (sheetContext.mounted) {
+                                update(() {
+                                  saving = false;
+                                  error = _organizerError(e);
+                                });
+                              }
+                            }
+                          },
+                    child: const Text('Save folder & name'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    ),
+  );
 }

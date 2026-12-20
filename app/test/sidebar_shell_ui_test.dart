@@ -171,11 +171,42 @@ void main() {
     await tester.tap(find.byKey(const Key('sidebar-view-photos')));
     await tester.pumpAndSettle();
     expect(find.text('A note, not a photo'), findsNothing);
-    expect(find.textContaining('No notes with photos yet'), findsOneWidget);
+    expect(find.textContaining('No photos yet'), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('this-device-tab')));
     await tester.pumpAndSettle();
     expect(find.text('A note, not a photo'), findsOneWidget);
+  });
+
+  testWidgets('Tapping the PACT mark returns to the home screen', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1100, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final store = _TestMemoryStore();
+    await store.createText('Home note');
+    await tester.pumpWidget(
+      PactApp(
+        openRepository: () async => store,
+        appearanceStore: _MemoryAppearance(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('sidebar-view-photos')));
+    await tester.pumpAndSettle();
+    expect(find.text('Home note'), findsNothing);
+    await tester.tap(find.byKey(const Key('sidebar-section-help')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('pact-help-panel')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('sidebar-brand-home')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('pact-help-panel')), findsNothing);
+    expect(find.text('Home note'), findsOneWidget);
   });
 
   testWidgets('Desktop sidebar collapses to 66px icon rail and expands back', (
@@ -271,6 +302,10 @@ void main() {
   testWidgets(
     'All PACT themes apply palette colors cleanly to Shell and Cards',
     (tester) async {
+      tester.view.physicalSize = const Size(1100, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
       final store = _TestMemoryStore();
       await store.createText('Theme check');
       final appearanceStore = _MemoryAppearance();

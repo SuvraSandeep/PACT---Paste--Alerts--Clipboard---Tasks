@@ -110,16 +110,15 @@ class _PendingTxtFiles extends _TxtFiles {
 }
 
 void main() {
-  testWidgets('Android shell shows document scan and camera actions', (
-    tester,
-  ) async {
+  testWidgets('Android shell shows camera and files, no scan', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     await tester.pumpWidget(
       PactApp(openRepository: () async => _MemoryStore()),
     );
     await tester.pumpAndSettle();
-    expect(find.byKey(const Key('scan-document')), findsOneWidget);
+    expect(find.byKey(const Key('scan-document')), findsNothing);
+    expect(find.text('Scan document'), findsNothing);
     expect(find.byKey(const Key('take-photo')), findsOneWidget);
     expect(find.byKey(const Key('open-files-shell')), findsOneWidget);
   });
@@ -430,16 +429,9 @@ void main() {
 
       await tester.tap(find.byKey(const Key('sidebar-spaces-header')));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(find.text('Tasks'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Tasks'));
-      await tester.pumpAndSettle();
-      expect(
-        find.text(
-          'Tasks are saved on this device. Task sync and reminders are still being built.',
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('Tasks'), findsNothing);
+      expect(find.text('To-Do'), findsWidgets);
+      expect(find.text('Recycle Bin'), findsWidgets);
     },
   );
 

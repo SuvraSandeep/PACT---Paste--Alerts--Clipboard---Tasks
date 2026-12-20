@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 
 import '../../data/local_item_repository.dart';
+import '../../settings/pact_achievements.dart';
 
 class RecycleBinPanel extends StatefulWidget {
   const RecycleBinPanel({super.key, required this.openRepository});
@@ -18,6 +19,7 @@ class _RecycleBinPanelState extends State<RecycleBinPanel> {
   ItemStore? _store;
   List<BinnedItem> _items = const [];
   List<LocalPhoto> _photos = const [];
+  List<PactCollection> _topics = const [];
   bool _loading = true;
   String? _error;
   Timer? _refreshTimer;
@@ -39,10 +41,14 @@ class _RecycleBinPanelState extends State<RecycleBinPanel> {
       final photos = store is LocalItemRepository
           ? await store.listPhotos(query: _search.text, inBin: true)
           : const <LocalPhoto>[];
+      final topics = store is LocalItemRepository
+          ? await store.listCollections('topic')
+          : const <PactCollection>[];
       if (mounted) {
         setState(() {
           _items = items;
           _photos = photos;
+          _topics = topics;
           _loading = false;
           _error = null;
         });
@@ -55,6 +61,24 @@ class _RecycleBinPanelState extends State<RecycleBinPanel> {
         });
       }
     }
+  }
+
+  String _daysLeft(DateTime deletedAt) {
+    final keep = LocalItemRepository.binRetention.inDays;
+    if (keep >= 3650) return 'Kept until emptied';
+    final left = (keep - DateTime.now().difference(deletedAt).inDays).clamp(
+      0,
+      keep,
+    );
+    return '${left}d remaining';
+  }
+
+  /// A photo's topic is its name; fall back to the file name.
+  String _photoTitle(LocalPhoto photo) {
+    for (final topic in _topics) {
+      if (photo.topicIds.contains(topic.id)) return topic.name;
+    }
+    return photo.name;
   }
 
   Future<bool> _confirm(String title, String detail, String action) async =>
@@ -154,13 +178,14 @@ class _RecycleBinPanelState extends State<RecycleBinPanel> {
   Future<void> _empty() async {
     if (!await _confirm(
       'Empty Recycle Bin?',
-      'This removes all recovery copies on this device. Earlier sync history or backups may still contain these notes.',
+      'This removes all recovery copies of notes and photos on this device. Earlier sync history or backups may still contain them.',
       'Empty Bin',
     )) {
       return;
     }
     try {
       await _store!.emptyBin();
+      unawaited(PactAchievements.instance.unlock(PactAchievement.emptiedBin));
       await _load();
     } catch (_) {
       if (mounted) {
@@ -177,14 +202,16 @@ class _RecycleBinPanelState extends State<RecycleBinPanel> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Restored $count notes. They will sync as new notes.',
+              count == 1
+                  ? 'Restored 1 item. It will sync as a new item.'
+                  : 'Restored $count items. They will sync as new items.',
             ),
           ),
         );
       }
     } catch (_) {
       if (mounted) {
-        setState(() => _error = 'Could not restore all notes. Try again.');
+        setState(() => _error = 'Could not restore everything. Try again.');
       }
     }
   }
@@ -215,7 +242,7 @@ class _RecycleBinPanelState extends State<RecycleBinPanel> {
                     style: theme.textTheme.headlineMedium,
                   ),
                 ),
-                if (_items.isNotEmpty)
+                if (_items.isNotEmpty || _photos.isNotEmpty)
                   PopupMenuButton<String>(
                     tooltip: 'Recycle Bin actions',
                     onSelected: (value) =>
@@ -231,11 +258,11 @@ class _RecycleBinPanelState extends State<RecycleBinPanel> {
               ],
             ),
             const SizedBox(height: 8),
-            const Card(
+            Card(
               child: Padding(
-                padding: EdgeInsets.all(16),
+                padding: const EdgeInsets.all(16),
                 child: Text(
-                  'Notes and photos deleted here have a local recovery copy for 30 days. Bin copies never sync. A restored item gets a new ID and can sync again.',
+                  'Notes and photos deleted here have a local recovery copy ${LocalItemRepository.binRetentionLabel}. Bin copies never sync. A restored item gets a new ID and can sync again.',
                 ),
               ),
             ),
@@ -285,9 +312,9 @@ class _RecycleBinPanelState extends State<RecycleBinPanel> {
                       errorBuilder: (_, _, _) =>
                           const Icon(Icons.broken_image_outlined),
                     ),
-                    title: Text(photo.name),
+                    title: Text(_photoTitle(photo)),
                     subtitle: Text(
-                      '${(30 - DateTime.now().difference(photo.deletedAt!).inDays).clamp(0, 30)}d remaining · only on this device',
+                      '${_daysLeft(photo.deletedAt!)} · only on this device',
                     ),
                     trailing: PopupMenuButton<String>(
                       tooltip: 'Photo Bin options',
@@ -351,7 +378,7 @@ class _RecycleBinPanelState extends State<RecycleBinPanel> {
                                     ),
                                     const Spacer(),
                                     Text(
-                                      '${(30 - DateTime.now().difference(item.deletedAt).inDays).clamp(0, 30)}d remaining',
+                                      _daysLeft(item.deletedAt),
                                       style: TextStyle(
                                         fontFamily: 'monospace',
                                         fontSize: 11,

@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../data/local_item_repository.dart';
 import '../../data/notes_backup.dart';
+import '../../data/photo_backup.dart';
 
 class NotesBackupPanel extends StatefulWidget {
   const NotesBackupPanel({super.key, required this.openRepository});
@@ -43,8 +44,11 @@ class _NotesBackupPanelState extends State<NotesBackupPanel> {
     try {
       final repository = await _repository();
       final snapshot = await repository.backupSnapshot();
-      final bytes = await NotesBackupCodec.encode(snapshot, passphrase);
-      await NotesBackupCodec.decode(bytes, passphrase);
+      final photos = await PhotoBackupService(repository).collect();
+      final bytes = await FullBackupCodec.encode(snapshot, photos, passphrase);
+      // Open the new file once before saving it, so a broken backup is caught.
+      final check = await FullBackupCodec.decode(bytes, passphrase);
+      await check.photos().drain<void>();
       final uri = await FilePicker.saveFile(
         dialogTitle: 'Save encrypted PACT notes backup',
         fileName: 'PACT-notes-backup.pact',
@@ -67,8 +71,8 @@ class _NotesBackupPanelState extends State<NotesBackupPanel> {
           () => _message = uri == null
               ? 'Backup canceled. Your notes are unchanged.'
               : verifiedOnDisk
-              ? 'Backup saved and checked. Keep the file and passphrase safely.'
-              : 'Backup saved by the file provider. Reopen the file to check it; keep the file and passphrase safely.',
+              ? 'Backup with ${snapshot['notes'] is List ? (snapshot['notes'] as List).length : 0} notes and ${photos.length} photos saved and checked. Keep the file and passphrase safely.'
+              : 'Backup with ${photos.length} photos saved by the file provider. Reopen the file to check it; keep the file and passphrase safely.',
         );
       }
     } catch (error) {
@@ -95,7 +99,7 @@ class _NotesBackupPanelState extends State<NotesBackupPanel> {
       final file = await FilePicker.pickFile(
         dialogTitle: 'Open encrypted PACT notes backup',
         type: FileType.custom,
-        allowedExtensions: ['pact'],
+        allowedExtensions: ['pact', 'pactphotos'],
       );
       if (file == null) {
         if (mounted) setState(() => _message = 'Restore canceled.');
@@ -115,17 +119,29 @@ class _NotesBackupPanelState extends State<NotesBackupPanel> {
       if (!mounted) return;
       final passphrase = await _askPassphrase(confirm: false);
       if (passphrase == null || !mounted) return;
-      final backup = await NotesBackupCodec.decode(
-        builder.takeBytes(),
-        passphrase,
-      );
+      final bytes = builder.takeBytes();
+      if (PhotoBackupCodec.matches(bytes)) {
+        // A photo-only file from the earlier v16.3 candidate.
+        final summary = await PhotoBackupService(await _repository())
+            .restore(bytes, passphrase);
+        if (mounted) setState(() => _message = _photoSummary(summary));
+        return;
+      }
+      FullBackupContents? full;
+      NotesBackup backup;
+      if (FullBackupCodec.matches(bytes)) {
+        full = await FullBackupCodec.decode(bytes, passphrase);
+        backup = full.notes;
+      } else {
+        backup = await NotesBackupCodec.decode(bytes, passphrase);
+      }
       if (!mounted) return;
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(
           title: const Text('Restore notes as copies?'),
           content: Text(
-            'This backup has ${backup.noteCount} notes and ${backup.binCount} local Bin copies. Existing notes stay here. Restored notes get new IDs and can sync after pairing. Pairing keys and prior sync history are not restored. Importing this same backup twice on this device adds nothing.',
+            'This backup has ${backup.noteCount} notes, ${backup.binCount} local Bin copies and ${full?.photoEntries.length ?? 0} photos. Existing notes and photos stay here. Restored notes get new IDs and can sync after pairing. Pairing keys and prior sync history are not restored. Importing this same backup twice on this device adds nothing.',
           ),
           actions: [
             TextButton(
@@ -140,18 +156,28 @@ class _NotesBackupPanelState extends State<NotesBackupPanel> {
         ),
       );
       if (confirmed != true) return;
-      final count = await (await _repository()).restoreBackupSnapshot(
+      final repository = await _repository();
+      final result = await repository.restoreBackupSnapshotMapped(
         backup.archiveId,
         backup.notes,
         backup.bin,
         collections: backup.collections,
       );
+      final count = result.count;
+      PhotoRestoreSummary? photos;
+      if (full != null && full.photoEntries.isNotEmpty) {
+        photos = await PhotoBackupService(repository)
+            .restoreItems(full.photos(), noteIds: result.noteIds);
+      }
       if (mounted) {
-        setState(
-          () => _message = count == 0
-              ? 'This backup was already restored, or contains no unexpired notes.'
-              : 'Restored $count notes and Bin copies. Open Notes or Recycle Bin to review them.',
-        );
+        final notesText = count == 0
+            ? 'No new notes (this backup was already restored, or its notes expired).'
+            : 'Restored $count notes and Bin copies.';
+        final restoredPhotos = photos;
+        final text = restoredPhotos == null
+            ? '$notesText Open Notes or Recycle Bin to review them.'
+            : '$notesText ${_photoSummary(restoredPhotos)}';
+        setState(() => _message = text);
       }
     } catch (_) {
       if (mounted) {
@@ -164,9 +190,14 @@ class _NotesBackupPanelState extends State<NotesBackupPanel> {
     }
   }
 
+  static String _photoSummary(PhotoRestoreSummary summary) =>
+      'Restored ${summary.restored} photos; ${summary.alreadyHere} were already here.'
+      '${summary.skipped > 0 ? ' ${summary.skipped} could not be restored (storage limit or damaged).' : ''}'
+      '${summary.unnamed > 0 ? ' ${summary.unnamed} lost their name because it is already used.' : ''}';
+
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('Notes backup')),
+    appBar: AppBar(title: const Text('Notes and photos backup')),
     body: Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
@@ -174,7 +205,7 @@ class _NotesBackupPanelState extends State<NotesBackupPanel> {
           padding: const EdgeInsets.all(20),
           children: [
             const Text(
-              'Save your notes in an encrypted file you control. The backup includes active notes and local Recycle Bin copies. It does not include pairing keys, trusted devices, or sync history.',
+              'Save your notes and photos in one encrypted file you control, up to 200 MB. The backup includes active notes, local Recycle Bin copies, folders, topics and every photo (including photos attached to notes and in private folders). It does not include pairing keys, trusted devices, or sync history. Older notes-only and photo-only backup files can still be restored.',
             ),
             const SizedBox(height: 12),
             const Text(

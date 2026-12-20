@@ -26,7 +26,11 @@ class NotesBackup {
 /// Versioned, passphrase-encrypted note content. Peer keys, trust and sync
 /// history are deliberately excluded so a restored phone must pair again.
 class NotesBackupCodec {
-  static const maxArchiveBytes = 20 * 1024 * 1024;
+  /// Largest backup file PACT writes or opens (notes and photos together).
+  static const maxArchiveBytes = 200 * 1024 * 1024;
+
+  /// Largest notes part of a backup, before encryption.
+  static const maxNotesBytes = 50 * 1024 * 1024;
   static const maxItems = 10000;
   static const _memory = 19456; // KiB, per the Argon2id OWASP profile.
   static const _iterations = 2;
@@ -54,24 +58,7 @@ class NotesBackupCodec {
         'Use a backup passphrase of at least 12 characters.',
       );
     }
-    final notes = _validateItems(snapshot['notes'], isBin: false);
-    final bin = _validateItems(snapshot['bin'], isBin: true);
-    final collections = _validateCollections(snapshot['collections']);
-    final archiveId = _random(16)
-        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
-        .join();
-    final plain = utf8.encode(
-      jsonEncode({
-        'format': 2,
-        'archive_id': archiveId,
-        'notes': notes,
-        'bin': bin,
-        'collections': collections,
-      }),
-    );
-    if (plain.length > maxArchiveBytes ~/ 2) {
-      throw const FormatException('Too many notes for one backup file.');
-    }
+    final plain = plainNotes(snapshot);
     final salt = _random(16);
     final nonce = _random(12);
     final key = await _kdf.deriveKey(
@@ -103,6 +90,49 @@ class NotesBackupCodec {
     return output;
   }
 
+  /// Validates [snapshot] and returns the notes part of a backup as UTF-8
+  /// JSON with a new archive ID.
+  static List<int> plainNotes(Map<String, Object?> snapshot) {
+    final notes = _validateItems(snapshot['notes'], isBin: false);
+    final bin = _validateItems(snapshot['bin'], isBin: true);
+    final collections = _validateCollections(snapshot['collections']);
+    final archiveId = _random(16)
+        .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+        .join();
+    final plain = utf8.encode(
+      jsonEncode({
+        'format': 2,
+        'archive_id': archiveId,
+        'notes': notes,
+        'bin': bin,
+        'collections': collections,
+      }),
+    );
+    if (plain.length > maxNotesBytes) {
+      throw const FormatException('Too many notes for one backup file.');
+    }
+    return plain;
+  }
+
+  /// Reads the notes part produced by [plainNotes]. Throws FormatException.
+  static NotesBackup parsePlainNotes(List<int> plain) {
+    final data = jsonDecode(utf8.decode(plain)) as Map<String, dynamic>;
+    final archiveId = data['archive_id'];
+    if ((data['format'] != 1 && data['format'] != 2) ||
+        archiveId is! String ||
+        !RegExp(r'^[a-f0-9]{32}$').hasMatch(archiveId)) {
+      throw const FormatException('Invalid backup contents.');
+    }
+    return NotesBackup(
+      archiveId: archiveId,
+      notes: _validateItems(data['notes'], isBin: false),
+      bin: _validateItems(data['bin'], isBin: true),
+      collections: data['format'] == 2
+          ? _validateCollections(data['collections'])
+          : const [],
+    );
+  }
+
   static Future<NotesBackup> decode(Uint8List bytes, String passphrase) async {
     if (bytes.isEmpty || bytes.length > maxArchiveBytes) {
       throw const FormatException('Unsupported backup size.');
@@ -121,7 +151,7 @@ class NotesBackupCodec {
       if (salt.length != 16 ||
           nonce.length != 12 ||
           mac.length != 16 ||
-          ciphertext.length > maxArchiveBytes ~/ 2) {
+          ciphertext.length > maxNotesBytes + 16) {
         throw const FormatException('Invalid backup envelope.');
       }
       final key = await _kdf.deriveKey(
@@ -133,21 +163,7 @@ class NotesBackupCodec {
         secretKey: key,
         aad: _aad,
       );
-      final data = jsonDecode(utf8.decode(plain)) as Map<String, dynamic>;
-      final archiveId = data['archive_id'];
-      if ((data['format'] != 1 && data['format'] != 2) ||
-          archiveId is! String ||
-          !RegExp(r'^[a-f0-9]{32}$').hasMatch(archiveId)) {
-        throw const FormatException('Invalid backup contents.');
-      }
-      return NotesBackup(
-        archiveId: archiveId,
-        notes: _validateItems(data['notes'], isBin: false),
-        bin: _validateItems(data['bin'], isBin: true),
-        collections: data['format'] == 2
-            ? _validateCollections(data['collections'])
-            : const [],
-      );
+      return parsePlainNotes(plain);
     } catch (_) {
       // Do not disclose whether a passphrase, MAC, or untrusted file failed.
       throw const FormatException(
@@ -177,6 +193,10 @@ class NotesBackupCodec {
     final deletedAt = raw['deleted_at'];
     final folderId = raw['folder_id'];
     final topicIds = raw['topic_ids'];
+    final ref = raw['ref'];
+    if (ref != null && (ref is! String || ref.isEmpty || ref.length > 64)) {
+      throw const FormatException('Invalid backup note.');
+    }
     if (body is! String ||
         body.trim().isEmpty ||
         body.length > LocalItemRepository.maxBodyLength ||
@@ -201,6 +221,7 @@ class NotesBackupCodec {
       if (isBin) 'deleted_at': deletedAt,
       if (!isBin && folderId != null) 'folder_id': folderId,
       if (!isBin && topicIds != null) 'topic_ids': topicIds,
+      if (!isBin && ref != null) 'ref': ref,
     };
   }
 
