@@ -8,7 +8,7 @@ The Windows ZIP includes the full Flutter runtime and `pact.exe`. Extract all fi
 
 - Windows release EXE and Android release APK compiled from the v16.3 app tree.
 - Flutter analysis passed with no issues.
-- Linux Flutter test run: 152 passed, 6 failed before focused test corrections. Topic uniqueness and photo viewer focused tests passed after correction; About layout, theme layout, photo network sync, and associated tests remain open. Hosted GitHub Actions cannot currently allocate runners, so this is not a green hosted pipeline.
+- First Linux Flutter test run: 152 passed, 6 failed. After test corrections, the second full run had 154 passes and 4 failures: the About widget flow and narrow layout, folder navigation expectation, missing-photo fallback expectation, and a phone-to-phone Noise negotiation timeout. The photo sync test passed on the second run while the phone-to-phone network test timed out, so local network testing remains inconclusive. Public CI passed Windows packaging and all 15 Web tests; its Android job failed 3 Flutter tests. Private CI was denied runners before steps. **The pipeline is not green.**
 - Android APK versionCode `42`, versionName `16.3.0`, package ID and protected signing certificate were verified locally. Release asset SHA-256 values are in `SHA256SUMS.txt`.
 
 ## Owner acceptance still needed
