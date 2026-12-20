@@ -6,7 +6,7 @@ PACT helps you keep notes and photos on your own device and move approved items 
 
 ## Experimental v16.4 preview
 
-Download the [v16.4.0 prerelease](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v16.4.0-preview.1):
+Download the [v16.4.0 prerelease](https://github.com/SuvraSandeep/PACT-Personal-Archive-Collaboration-Tool/releases/tag/v16.4.0-preview.1):
 
 - **Android:** `PACT-Android-v16.4.0-preview.1-signed.apk` (`16.4.0+43`). It uses the established signing certificate and a higher versionCode. Install over the previous signed app; if Android reports a conflict, stop rather than uninstalling or clearing data.
 - **Windows:** `PACT-Windows-v16.4.0-preview.1-unsigned.zip`. Extract the full ZIP before opening `pact.exe`. It is unsigned and may be blocked by Smart App Control or company policy. A Store-certified package is still pending.

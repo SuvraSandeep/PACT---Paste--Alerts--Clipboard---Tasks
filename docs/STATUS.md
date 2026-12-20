@@ -1,6 +1,6 @@
 # Current release status
 
-**Updated 20 December 2026.** [PACT v16.4.0-preview.1](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v16.4.0-preview.1) is an **experimental preview**. Older previews are retained in the [release history](RELEASE_HISTORY.md).
+**Updated 20 December 2026.** [PACT v16.4.0-preview.1](https://github.com/SuvraSandeep/PACT-Personal-Archive-Collaboration-Tool/releases/tag/v16.4.0-preview.1) is an **experimental preview**. Older previews are retained in the [release history](RELEASE_HISTORY.md).
 
 | Area | Verified | Still open |
 | --- | --- | --- |

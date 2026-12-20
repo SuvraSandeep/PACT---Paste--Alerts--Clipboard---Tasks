@@ -15,8 +15,8 @@ const assets = new Map([
   ['/windows-download-qr.svg', ['windows-download-qr.svg', 'image/svg+xml']],
 ]);
 const downloads = new Map([
-  ['/download/android', 'https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/download/v16.4.0-preview.1/PACT-Android-v16.4.0-preview.1-signed.apk'],
-  ['/download/windows', 'https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/download/v16.4.0-preview.1/PACT-Windows-v16.4.0-preview.1-unsigned.zip'],
+  ['/download/android', 'https://github.com/SuvraSandeep/PACT-Personal-Archive-Collaboration-Tool/releases/download/v16.4.0-preview.1/PACT-Android-v16.4.0-preview.1-signed.apk'],
+  ['/download/windows', 'https://github.com/SuvraSandeep/PACT-Personal-Archive-Collaboration-Tool/releases/download/v16.4.0-preview.1/PACT-Windows-v16.4.0-preview.1-unsigned.zip'],
 ]);
 const twoMinutes = 120_000;
 const minute = 60_000;

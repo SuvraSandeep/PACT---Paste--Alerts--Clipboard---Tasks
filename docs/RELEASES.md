@@ -1,6 +1,6 @@
 # Releases and installation
 
-The latest [PACT v16.4.0-preview.1](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v16.4.0-preview.1) is an experimental Android and Windows preview. [Older releases](RELEASE_HISTORY.md) remain archived. Check [current status](STATUS.md) first.
+The latest [PACT v16.4.0-preview.1](https://github.com/SuvraSandeep/PACT-Personal-Archive-Collaboration-Tool/releases/tag/v16.4.0-preview.1) is an experimental Android and Windows preview. [Older releases](RELEASE_HISTORY.md) remain archived. Check [current status](STATUS.md) first.
 
 ## Android
 
