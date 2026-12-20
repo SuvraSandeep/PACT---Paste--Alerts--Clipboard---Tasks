@@ -417,10 +417,9 @@ test('multi-user concurrent shards, NAT lookup budget, ack frame pruning & asset
   assert.equal(links[0].target.package_name, 'io.github.suvrasandeep.pact');
   const deployedConfig = JSON.parse(await fs.readFile(new URL('../wrangler.jsonc', import.meta.url), 'utf8'));
   const configuredFingerprint = deployedConfig.vars.PACT_ANDROID_CERT_SHA256;
-  const releaseWorkflow = await fs.readFile(new URL('../../.github/workflows/shell-prerelease.yml', import.meta.url), 'utf8');
-  const pinnedFingerprint = releaseWorkflow.match(/test "\$actual" = '([a-f0-9]{64})'/)?.[1];
-  assert.ok(pinnedFingerprint, 'release workflow must pin the Android signing certificate');
-  assert.equal(configuredFingerprint.replaceAll(':', '').toLowerCase(), pinnedFingerprint);
+  // The public tree omits the private signing workflow. Pin the published certificate here.
+  const publishedFingerprint = 'f6bea1d0fd0a62d94e378329b2afffc78233150f676f1e8c91719c71f428b998';
+  assert.equal(configuredFingerprint.replaceAll(':', '').toLowerCase(), publishedFingerprint);
 
   // 40 concurrent users across shards from a shared NAT IP
   const created = await Promise.all(
