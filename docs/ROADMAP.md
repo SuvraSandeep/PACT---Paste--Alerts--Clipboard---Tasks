@@ -2,7 +2,7 @@
 
 PACT means **Personal Archive & Collaboration Tool**. The goal is a calm place to capture something once, find it later, and move it to a trusted device without wondering whether it arrived. This is a direction of work, not a promise that every item below is in the current app.
 
-**Current build:** [v16.3 experimental preview](../README.md#download-the-experimental-v163-preview). **Evidence and open failures:** [status](STATUS.md) and [testing](TESTING.md). The local Android/Windows sync path uses reachable Wi-Fi or a hotspot; PACT Web is an optional internet service with a separate approval flow.
+**Current build:** [v16.4 experimental preview](../README.md#experimental-v164-preview). **Evidence and open failures:** [status](STATUS.md) and [testing](TESTING.md). The local Android/Windows sync path uses reachable Wi-Fi or a hotspot; PACT Web is an optional internet service with a separate approval flow.
 
 ## What judges can try now
 

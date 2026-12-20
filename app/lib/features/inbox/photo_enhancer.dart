@@ -527,3 +527,31 @@ Uint8List? _rectifySync(_RectifyRequest request) {
   );
   return Uint8List.fromList(img.encodeJpg(straightened, quality: 92));
 }
+
+/// Longest side handed to text recognition. Larger pictures are scaled down;
+/// text stays readable and the phone does not run out of memory.
+const int textScanMaxSide = 2560;
+
+/// Makes an upright JPEG copy for text recognition: applies the camera
+/// rotation and scales very large photos down. Returns null when the bytes
+/// cannot be decoded.
+Future<Uint8List?> prepareForTextScan(Uint8List bytes) =>
+    compute(_prepareForTextScanSync, bytes);
+
+Uint8List? _prepareForTextScanSync(Uint8List bytes) {
+  img.Image? decoded;
+  try {
+    decoded = img.decodeImage(bytes);
+  } catch (_) {
+    return null;
+  }
+  if (decoded == null) return null;
+  var image = img.bakeOrientation(decoded);
+  final longest = math.max(image.width, image.height);
+  if (longest > textScanMaxSide) {
+    image = image.width >= image.height
+        ? img.copyResize(image, width: textScanMaxSide)
+        : img.copyResize(image, height: textScanMaxSide);
+  }
+  return Uint8List.fromList(img.encodeJpg(image, quality: 90));
+}

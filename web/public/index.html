@@ -7,6 +7,7 @@
   <title>PACT Web · Encrypted Notes Relay</title>
   <link rel="stylesheet" href="/app.css">
   <script type="module" src="/app.js"></script>
+  <script type="module" src="/about.js"></script>
 </head>
 <body>
   <main class="page">
@@ -18,6 +19,7 @@
       <div class="top-right">
         <span id="conn-pill" class="pill" role="status" aria-live="polite">Starting…</span>
         <button id="header-disconnect" class="secondary small" type="button" hidden>Disconnect</button>
+        <button id="open-about" class="secondary small" type="button" data-open-about aria-haspopup="dialog">About</button>
       </div>
     </header>
 
@@ -139,7 +141,21 @@
 
     <footer>
       PACT Web keeps approved notes in this tab until you disconnect or its session expires.
+      <br><button class="link-button" type="button" data-open-about aria-haspopup="dialog">About PACT Web</button>
     </footer>
+    <section class="panel downloads" aria-labelledby="downloads-title">
+      <h2 id="downloads-title">Get the PACT app</h2>
+      <p>Install PACT on an Android phone or Windows computer to save items locally and approve a browser session here.</p>
+      <div class="download-grid">
+        <div><img src="/android-download-qr.svg" alt="QR code for the Android download"><p><a href="/download/android">Download for Android</a></p></div>
+        <div><img src="/windows-download-qr.svg" alt="QR code for the Windows download"><p><a href="/download/windows">Download for Windows</a></p></div>
+      </div>
+      <p class="subcard-hint">The Windows preview is unsigned and may be blocked by your device's security policy.</p>
+    </section>
   </main>
+
+  <dialog id="about-dialog" class="about-dialog" aria-labelledby="about-title">
+    <div id="about-body"></div>
+  </dialog>
 </body>
 </html>

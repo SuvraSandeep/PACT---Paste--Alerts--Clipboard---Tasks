@@ -10,13 +10,20 @@ const assets = new Map([
   ['/connect/v1', ['connect.html', 'text/html; charset=utf-8']],
   ['/app.css', ['app.css', 'text/css; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/about.js', ['about.js', 'text/javascript; charset=utf-8']],
+  ['/android-download-qr.svg', ['android-download-qr.svg', 'image/svg+xml']],
+  ['/windows-download-qr.svg', ['windows-download-qr.svg', 'image/svg+xml']],
+]);
+const downloads = new Map([
+  ['/download/android', 'https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/download/v16.4.0-preview.1/PACT-Android-v16.4.0-preview.1-signed.apk'],
+  ['/download/windows', 'https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/download/v16.4.0-preview.1/PACT-Windows-v16.4.0-preview.1-unsigned.zip'],
 ]);
 const twoMinutes = 120_000;
 const minute = 60_000;
 const base64url = /^[A-Za-z0-9_-]+$/;
 const securityHeaders = {
   'Cache-Control': 'no-store',
-  'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'Referrer-Policy': 'no-referrer',
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
@@ -107,6 +114,11 @@ export function createWebServer({
     const url = new URL(req.url, publicOrigin);
     if (url.origin !== publicOrigin) {
       send(res, 421, { error: 'Unrecognized origin.' });
+      return;
+    }
+    if (req.method === 'GET' && !url.search && downloads.has(url.pathname)) {
+      res.writeHead(302, { ...securityHeaders, Location: downloads.get(url.pathname) });
+      res.end();
       return;
     }
     if (req.method === 'GET' && assets.has(url.pathname) &&

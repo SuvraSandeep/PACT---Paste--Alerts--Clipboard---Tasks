@@ -21,7 +21,7 @@ enum PactAchievement {
   konami('Old-school', 'Entered the Konami code. Welcome back, 1986.'),
   whackChampion('Exterminator', 'Squashed 10 bugs in one round.'),
   pongPlayer('Sync champion', 'Kept a Sync Pong rally going for 10 hits.'),
-  guessedCommit('Code historian', 'Guessed who wrote 4 of 5 changes.'),
+  guessedCommit('Release historian', 'Matched 4 of 5 changes to a release.'),
   drankWater('Hydrated', 'Agreed to drink water. Legally binding-ish.');
 
   const PactAchievement(this.title, this.detail);

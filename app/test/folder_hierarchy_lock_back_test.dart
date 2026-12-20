@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:pact/app/pact_app.dart';
 import 'package:pact/data/local_item_repository.dart';
 import 'package:pact/features/inbox/folder_lock_service.dart';
+import 'package:pact/features/settings/settings_panel.dart';
 import 'package:pact/features/shell/pact_shell.dart';
 import 'package:pact/settings/appearance_settings.dart';
 import 'package:pact/sync/web_relay_client.dart';
@@ -466,6 +467,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(lockService.secureHistory.last, isFalse);
       expect(find.text('PRIVACY & DEVICES'), findsNothing);
+      // Settings is longer than the test screen; scroll to the section.
+      await tester.scrollUntilVisible(
+        find.text('DEVICES & RECOVERY'),
+        200,
+        scrollable: find
+            .descendant(
+              of: find.byType(SettingsPanel),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
       expect(find.text('DEVICES & RECOVERY'), findsOneWidget);
 
       // 5. Devices section exposes PACT Web URL box & Copy button at top.
@@ -484,7 +496,7 @@ void main() {
       // 6. Step back via system Back button: Devices -> Settings -> Secret (re-locked!) -> All notes.
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      expect(find.text('DEVICES & RECOVERY'), findsOneWidget);
+      expect(find.byType(SettingsPanel), findsOneWidget);
       expect(find.byType(PactShell), findsOneWidget);
 
       await tester.binding.handlePopRoute();

@@ -50,7 +50,19 @@ void main() {
     expect(find.byKey(const Key('photo-scan-text')), findsOneWidget);
     expect(find.byKey(const Key('photo-enhance')), findsOneWidget);
     expect(find.byKey(const Key('photo-delete')), findsOneWidget);
-    await tester.pump(const Duration(seconds: 1));
+    // Opening the missing file is real I/O, which needs real time to fail.
+    for (var i = 0; i < 10; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
+      await tester.pump();
+      if (find
+          .text('Photo file is missing or damaged.')
+          .evaluate()
+          .isNotEmpty) {
+        break;
+      }
+    }
     expect(find.text('Photo file is missing or damaged.'), findsOneWidget);
   });
 

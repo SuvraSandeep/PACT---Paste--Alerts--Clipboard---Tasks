@@ -165,6 +165,7 @@ class SettingsPanel extends StatelessWidget {
                         const SizedBox(height: 8),
                         DropdownButton<PactOcrScript>(
                           key: const Key('settings-ocr-script'),
+                          isExpanded: true,
                           value: appearance.settings.ocrScript,
                           onChanged: (value) {
                             if (value != null) {
@@ -213,7 +214,7 @@ class SettingsPanel extends StatelessWidget {
                     leading: const Icon(Icons.devices_outlined),
                     title: const Text('Devices & manual sync'),
                     subtitle: const Text(
-                      'Pair, disconnect, and verify your text notes.',
+                      'Pair devices, sync notes and photos, and check the result.',
                     ),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: openDevices,
@@ -232,9 +233,16 @@ class SettingsPanel extends StatelessWidget {
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                     child: Row(
                       children: [
-                        const Expanded(
-                          child: Text(
-                            'Keep Bin items for (a shorter time removes older items at the next check)',
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Text('Keep Bin items for'),
+                              Text(
+                                'A shorter time removes older items at the next check.',
+                                style: theme.textTheme.bodySmall,
+                              ),
+                            ],
                           ),
                         ),
                         DropdownButton<int>(
@@ -398,59 +406,65 @@ class _ThemeTile extends StatelessWidget {
           width: selected ? 1.8 : 1,
         ),
       ),
-      child: InkWell(
-        key: Key('theme-${option.name}'),
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(12),
-        child: Padding(
-          padding: const EdgeInsets.all(10),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Container(
-                height: 62,
-                decoration: BoxDecoration(
-                  color: background,
-                  borderRadius: BorderRadius.circular(9),
-                  border: option == PactTheme.cyberpunk
-                      ? Border.all(color: secondary.withValues(alpha: 0.45))
-                      : null,
-                ),
-                padding: const EdgeInsets.all(10),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      width: 35,
-                      height: 7,
-                      decoration: BoxDecoration(
-                        color: accent,
-                        borderRadius: BorderRadius.circular(4),
+      child: Semantics(
+        button: true,
+        selected: selected,
+        label: '$label theme',
+        excludeSemantics: true,
+        child: InkWell(
+          key: Key('theme-${option.name}'),
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.all(10),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  height: 62,
+                  decoration: BoxDecoration(
+                    color: background,
+                    borderRadius: BorderRadius.circular(9),
+                    border: option == PactTheme.cyberpunk
+                        ? Border.all(color: secondary.withValues(alpha: 0.45))
+                        : null,
+                  ),
+                  padding: const EdgeInsets.all(10),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        width: 35,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          color: accent,
+                          borderRadius: BorderRadius.circular(4),
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 9),
-                    Container(
-                      width: 75,
-                      height: 5,
-                      color: secondary.withValues(alpha: 0.65),
-                    ),
-                    const SizedBox(height: 5),
-                    Container(
-                      width: 55,
-                      height: 5,
-                      color: secondary.withValues(alpha: 0.35),
-                    ),
+                      const SizedBox(height: 9),
+                      Container(
+                        width: 75,
+                        height: 5,
+                        color: secondary.withValues(alpha: 0.65),
+                      ),
+                      const SizedBox(height: 5),
+                      Container(
+                        width: 55,
+                        height: 5,
+                        color: secondary.withValues(alpha: 0.35),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(child: Text(label)),
+                    if (selected) const Icon(Icons.check_circle, size: 18),
                   ],
                 ),
-              ),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  Expanded(child: Text(label)),
-                  if (selected) const Icon(Icons.check_circle, size: 18),
-                ],
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

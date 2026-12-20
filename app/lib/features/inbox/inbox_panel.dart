@@ -906,7 +906,7 @@ class _InboxPanelState extends State<InboxPanel> {
           .where((p) => p.noteId == null && !_isFolderRecordLocked(p.folderId))
           .toList(),
     );
-    await Navigator.push<void>(
+    final result = await Navigator.push<Object?>(
       context,
       MaterialPageRoute(
         builder: (_) => PhotoViewerPage(
@@ -917,7 +917,36 @@ class _InboxPanelState extends State<InboxPanel> {
         ),
       ),
     );
-    if (mounted) await _reload();
+    if (!mounted) return;
+    await _reload();
+    if (!mounted || result is! String) return;
+    // The viewer closed because its last photo went to the Bin.
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: const Text('Photo moved to the Recycle Bin.'),
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () async {
+              try {
+                await repository.restorePhotoFromBin(result);
+                if (mounted) await _reload();
+              } catch (_) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'Could not restore the photo. Open the Recycle Bin to retry.',
+                      ),
+                    ),
+                  );
+                }
+              }
+            },
+          ),
+        ),
+      );
   }
 
   // --- Sorting, filters, PDF and similar photos -----------------------
@@ -1961,15 +1990,21 @@ class _InboxPanelState extends State<InboxPanel> {
               action: SnackBarAction(
                 label: 'Undo',
                 onPressed: () async {
+                  final messenger = ScaffoldMessenger.of(context);
                   try {
                     await _repository!.restoreFromBin(item.id);
                     if (mounted) await _reload();
+                    messenger.showSnackBar(
+                      const SnackBar(content: Text('Note restored.')),
+                    );
                   } catch (_) {
-                    if (mounted) {
-                      setState(
-                        () => _error = 'Could not restore this note. Open Recycle Bin to retry.',
-                      );
-                    }
+                    messenger.showSnackBar(
+                      const SnackBar(
+                        content: Text(
+                          'Could not restore this note. Open the Recycle Bin to retry.',
+                        ),
+                      ),
+                    );
                   }
                 },
               ),
@@ -1981,6 +2016,29 @@ class _InboxPanelState extends State<InboxPanel> {
       if (mounted) {
         setState(() => _error = 'Could not delete this item. Try again.');
       }
+    }
+  }
+
+  Future<void> _shareNote(LocalItem item) async {
+    final title = _noteTopicTitle(item);
+    final body = item.body.trim();
+    final text = title == null || title.isEmpty || body == title.trim()
+        ? body
+        : '$title\n\n$body';
+    final shared = await _systemBridge.shareText(text);
+    if (!mounted) return;
+    if (!shared) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Could not open sharing. Use Copy instead.'),
+        ),
+      );
+    } else if (!Platform.isAndroid) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Copied. Paste it into any app to share it.'),
+        ),
+      );
     }
   }
 
@@ -2272,6 +2330,15 @@ class _InboxPanelState extends State<InboxPanel> {
     }
 
     if (topicTitle != null && topicTitle.isNotEmpty) {
+      // A title-only note stores its title as the body; a body may also start
+      // with the title. Show the title once.
+      final title = topicTitle.trim();
+      final body = item.body.trim();
+      final rest = body == title
+          ? ''
+          : (lines.first.trim() == title
+                ? lines.skip(1).join('\n').trim()
+                : item.body);
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -2282,16 +2349,17 @@ class _InboxPanelState extends State<InboxPanel> {
             style: textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
             textAlign: align,
           ),
-          const SizedBox(height: 6),
-          Text(
-            item.body,
-            maxLines: 5,
-            overflow: TextOverflow.ellipsis,
-            style: textTheme.bodyMedium?.copyWith(
-              color: theme.colorScheme.onSurfaceVariant,
+          if (rest.isNotEmpty) const SizedBox(height: 6),
+          if (rest.isNotEmpty)
+            Text(
+              rest,
+              maxLines: 5,
+              overflow: TextOverflow.ellipsis,
+              style: textTheme.bodyMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+              textAlign: align,
             ),
-            textAlign: align,
-          ),
         ],
       );
     }
@@ -2686,14 +2754,6 @@ class _InboxPanelState extends State<InboxPanel> {
                                   color: Color(0xFFF59E0B),
                                 ),
                               ),
-                            Container(
-                              width: 7,
-                              height: 7,
-                              decoration: const BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: Color(0xFF34D399),
-                              ),
-                            ),
                           ],
                         ),
                         const SizedBox(height: 10),
@@ -2766,6 +2826,9 @@ class _InboxPanelState extends State<InboxPanel> {
                               onSelected: (action) {
                                 if (action == 'edit') _openEditor(item);
                                 if (action == 'copy') _copy(item);
+                                if (action == 'share') {
+                                  unawaited(_shareNote(item));
+                                }
                                 if (action == 'pin') _pin(item);
                                 if (action == 'organize') _organize(item);
                                 if (action == 'web' &&
@@ -2790,6 +2853,10 @@ class _InboxPanelState extends State<InboxPanel> {
                                 const PopupMenuItem(
                                   value: 'copy',
                                   child: Text('Copy'),
+                                ),
+                                const PopupMenuItem(
+                                  value: 'share',
+                                  child: Text('Share'),
                                 ),
                                 PopupMenuItem(
                                   value: 'pin',
@@ -3492,6 +3559,7 @@ class _InboxPanelState extends State<InboxPanel> {
                               tooltip: 'Clear search',
                               icon: const Icon(Icons.close),
                               onPressed: () {
+                                _searchTimer?.cancel();
                                 _search.clear();
                                 setState(() {});
                                 unawaited(_reload());
@@ -3563,7 +3631,7 @@ class _InboxPanelState extends State<InboxPanel> {
                             Icons.camera_alt_outlined,
                             size: 17,
                           ),
-                          label: Text(_capturing ? 'Saving…' : 'Camera'),
+                          label: Text(_capturing ? 'Saving…' : 'Take photo'),
                         ),
                     ],
                   ),
@@ -3622,7 +3690,9 @@ class _InboxPanelState extends State<InboxPanel> {
                     padding: EdgeInsets.symmetric(vertical: 48),
                     child: Center(child: CircularProgressIndicator()),
                   )
-                else if (filteredItems.isEmpty && standalonePhotos.isEmpty)
+                else if (_error == null &&
+                    filteredItems.isEmpty &&
+                    standalonePhotos.isEmpty)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 40),
                     child: Column(
@@ -3689,7 +3759,6 @@ class _InboxPanelState extends State<InboxPanel> {
                                         const Spacer(),
                                         IconButton(
                                           tooltip: 'Dismiss guide',
-                                          visualDensity: VisualDensity.compact,
                                           onPressed: () => setState(
                                             () => _showStarterGuide = false,
                                           ),
@@ -3701,7 +3770,7 @@ class _InboxPanelState extends State<InboxPanel> {
                                       ],
                                     ),
                                     const Text(
-                                      '1. Capture: tap New Note or Paste clipboard.',
+                                      '1. Capture: tap New Note, type a title and your note, then Save.',
                                     ),
                                     const SizedBox(height: 4),
                                     const Text(

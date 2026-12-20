@@ -4,7 +4,7 @@ import qrcode from 'qrcode-generator';
 const headers = {
   'Cache-Control': 'no-store',
   'Content-Security-Policy':
-    "default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'self' wss:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' wss:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
   'Referrer-Policy': 'no-referrer',
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
@@ -1004,6 +1004,13 @@ export default {
           url.pathname.endsWith('/stream')));
     if (url.search && !allowQuery) {
       return reply(404, { error: 'Not found.' });
+    }
+    const downloads = {
+      '/download/android': 'https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/download/v16.4.0-preview.1/PACT-Android-v16.4.0-preview.1-signed.apk',
+      '/download/windows': 'https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/download/v16.4.0-preview.1/PACT-Windows-v16.4.0-preview.1-unsigned.zip',
+    };
+    if (request.method === 'GET' && Object.hasOwn(downloads, url.pathname)) {
+      return Response.redirect(downloads[url.pathname], 302);
     }
 
     if (url.pathname.startsWith('/api/')) {

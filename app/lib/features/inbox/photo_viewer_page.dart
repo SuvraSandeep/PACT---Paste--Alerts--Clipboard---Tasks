@@ -111,6 +111,14 @@ class _PhotoViewerPageState extends State<PhotoViewerPage> {
     setState(() => _photos[_index] = photo);
   }
 
+  /// Replaces the photo with [id] wherever it is in the list, so an Undo
+  /// tapped after swiping still changes the photo that was edited.
+  void _replaceById(String id, LocalPhoto photo) {
+    final at = _photos.indexWhere((p) => p.id == id);
+    if (at < 0) return;
+    setState(() => _photos[at] = photo);
+  }
+
   void _say(String message, {VoidCallback? undo}) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
@@ -179,6 +187,8 @@ class _PhotoViewerPageState extends State<PhotoViewerPage> {
       _say(error.message);
     } on ArgumentError catch (error) {
       _say('${error.message}');
+    } catch (_) {
+      _say('Could not save the name. Try again.');
     }
   }
 
@@ -195,9 +205,13 @@ class _PhotoViewerPageState extends State<PhotoViewerPage> {
         File(_photo.filePath),
         script: widget.ocrScript,
       );
+    } on TextScanException catch (error) {
+      _setBusy(null);
+      _say(error.userMessage);
+      return;
     } catch (_) {
       _setBusy(null);
-      _say('Text detection is unavailable right now. Your photo is unchanged.');
+      _say('Text reading failed. Your photo is unchanged.');
       return;
     }
     _setBusy(null);
@@ -248,19 +262,20 @@ class _PhotoViewerPageState extends State<PhotoViewerPage> {
     }
     _replaceCurrent(result.photo);
     unawaited(PactAchievements.instance.unlock(PactAchievement.enhancedPhoto));
-    _say(doneMessage, undo: () => _undo(original));
+    final editedId = result.photo.id;
+    _say(doneMessage, undo: () => _undo(editedId, original));
   }
 
-  Future<void> _undo(Uint8List original) async {
+  Future<void> _undo(String photoId, Uint8List original) async {
     if (_busy || !mounted) return;
     _setBusy('Restoring…');
     try {
       final result = await widget.repository.replacePhotoContent(
-        _photo.id,
+        photoId,
         Stream.value(original),
       );
       if (!mounted) return;
-      if (!result.alreadyPresent) _replaceCurrent(result.photo);
+      if (!result.alreadyPresent) _replaceById(photoId, result.photo);
       _say('Restored the previous picture.');
     } catch (_) {
       _say('Could not undo. The earlier picture is in the Recycle Bin.');
@@ -511,10 +526,12 @@ class _PhotoViewerPageState extends State<PhotoViewerPage> {
     );
     if (confirmed != true || !mounted) return;
     try {
-      await widget.repository.movePhotoToBin(_photo.id);
+      final deletedId = _photo.id;
+      await widget.repository.movePhotoToBin(deletedId);
       if (!mounted) return;
       if (_photos.length == 1) {
-        Navigator.pop(context, true);
+        // The list page shows the message and Undo after the viewer closes.
+        Navigator.pop(context, deletedId);
         return;
       }
       setState(() {
@@ -522,9 +539,21 @@ class _PhotoViewerPageState extends State<PhotoViewerPage> {
         if (_index >= _photos.length) _index = _photos.length - 1;
       });
       _pages.jumpToPage(_index);
-      _say('Photo moved to the Recycle Bin.');
+      _say(
+        'Photo moved to the Recycle Bin.',
+        undo: () => unawaited(_undoDelete(deletedId)),
+      );
     } catch (_) {
       _say('Could not move this photo to the Recycle Bin. Try again.');
+    }
+  }
+
+  Future<void> _undoDelete(String photoId) async {
+    try {
+      await widget.repository.restorePhotoFromBin(photoId);
+      _say('Photo restored. Reopen the list to see it.');
+    } catch (_) {
+      _say('Could not restore the photo. Open the Recycle Bin to retry.');
     }
   }
 
