@@ -98,27 +98,27 @@ const releaseTaglines = <(String, String, String)>[
   ),
 ];
 
-/// The people and programs who wrote PACT.
+/// The committee that builds PACT. It has one member wearing several hats.
 const committee = <(String, String, String)>[
   (
-    'Suvra (the human)',
-    'Product owner, tester, and the only member who can actually hold a phone.',
-    'Product owner and tester.',
+    'Suvra the product owner',
+    'Writes the wish list. Then adds three more wishes.',
+    'Product owner.',
   ),
   (
-    'Codex',
-    'Built most of the sync, releases and signing. Has opinions about checksums.',
-    'AI assistant: sync, releases and signing.',
+    'Suvra the developer',
+    'Writes the code, the tests and the excuses. Has opinions about checksums.',
+    'Developer: app, sync, releases and signing.',
   ),
   (
-    'Antigravity',
-    'Early shells and screens. Defied gravity, not deadlines.',
-    'AI assistant: early app shells and screens.',
+    'Suvra the tester',
+    'The only member who can actually hold a phone.',
+    'Tester on Android, Windows and PACT Web.',
   ),
   (
-    'Claude',
-    'Photos, the Bin, this page. Wrote these bios and will not be taking questions.',
-    'AI assistant: photos, Recycle Bin and this About page.',
+    'Suvra at 2 AM',
+    'Responsible for the DO NOT PRESS button. Denies everything.',
+    'Late-night maintainer.',
   ),
 ];
 
@@ -133,7 +133,7 @@ const knownIssues = <(String, String)>[
     'The Store submission is not certified.',
   ),
   (
-    'v16.3 has not been on a real phone. It is an optimist.',
+    'v16.4 has not been on a real phone. It is an optimist.',
     'This version has not passed physical device tests.',
   ),
   (
@@ -351,8 +351,8 @@ class _AboutExtrasState extends State<AboutExtras> {
           [
             Text(
               serious
-                  ? 'PACT was written by one person working with three AI assistants.'
-                  : 'Three AIs and one human wrote this app. Guess which one asked for a museum of dead bugs.',
+                  ? 'PACT is designed, built and tested by Suvra Sandeep Dwibedy.'
+                  : 'The committee has four members. They are all the same person. Meetings are very short.',
             ),
             const SizedBox(height: 8),
             for (final member in committee)
@@ -438,8 +438,8 @@ class _SecretRoomPageState extends State<SecretRoomPage> {
         : const [
             'You tapped a logo seven times. We are a little worried, but mostly flattered.',
             'Classified fact: every change here gets a CHG number and a test log entry. Even this room.',
-            'Rejected feature ideas: blockchain notes, AI-generated grocery lists, a fourth AI.',
-            'Lines of this app reviewed by a human: some. Lines reviewed by a linter: hopefully all.',
+            'Rejected feature ideas: blockchain notes, auto-generated grocery lists, a second committee.',
+            'Lines of this app written after midnight: most. Lines reviewed by a linter: hopefully all.',
             'Fake data only. Your real notes are not in this room. They are not even nearby.',
           ];
     return Scaffold(

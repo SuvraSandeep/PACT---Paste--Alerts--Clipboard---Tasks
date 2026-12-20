@@ -89,11 +89,11 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "io.github.suvrasandeep" "\0"
+            VALUE "CompanyName", "Suvra Sandeep Dwibedy" "\0"
             VALUE "FileDescription", "pact" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "pact" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 io.github.suvrasandeep. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 Suvra Sandeep Dwibedy. All rights reserved." "\0"
             VALUE "OriginalFilename", "pact.exe" "\0"
             VALUE "ProductName", "pact" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"

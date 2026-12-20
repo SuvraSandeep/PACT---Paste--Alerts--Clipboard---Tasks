@@ -1,10 +1,59 @@
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../../settings/appearance_settings.dart';
+import 'photo_enhancer.dart';
+
+/// Text recognition failed. [code] is the platform error code (never photo
+/// content or a path) so the person and the change log can tell causes apart.
+class TextScanException implements Exception {
+  const TextScanException(this.code, this.userMessage);
+
+  final String code;
+  final String userMessage;
+
+  factory TextScanException.from(Object error) {
+    if (error is TextScanException) return error;
+    if (error is PlatformException) {
+      final code = error.code;
+      final detail = (error.message ?? '').toLowerCase();
+      if (code.contains('InputImageConverter') || detail.contains('decode')) {
+        return TextScanException(
+          code,
+          'This photo could not be read for text. Try Enhance or take it again.',
+        );
+      }
+      if (detail.contains('download') || detail.contains('unavailable')) {
+        return TextScanException(
+          code,
+          'Text reading is still getting ready on this phone. Try again in a minute.',
+        );
+      }
+      return TextScanException(
+        code,
+        'Text reading failed on this phone (code $code). Your photo is unchanged.',
+      );
+    }
+    if (error is FileSystemException) {
+      return const TextScanException(
+        'file',
+        'This photo file could not be opened. Your photo is unchanged.',
+      );
+    }
+    return TextScanException(
+      error.runtimeType.toString(),
+      'Text reading failed. Your photo is unchanged.',
+    );
+  }
+
+  @override
+  String toString() => 'TextScanException($code)';
+}
 
 /// Camera capture and on-device text recognition. Both stay on Android; the
 /// caller decides whether anything is saved.
@@ -62,14 +111,64 @@ class DocumentCaptureService {
         PactOcrScript.korean => TextRecognitionScript.korean,
       };
 
+  /// Reads text from [photo]. The picture is first copied as an upright,
+  /// size-limited JPEG in the app's temporary folder, because PACT stores
+  /// photos as `.image` files and big camera pictures can fail to decode.
+  /// When another script fails, Latin is tried before giving up. Throws
+  /// [TextScanException].
   Future<String> readText(
     File photo, {
     PactOcrScript script = PactOcrScript.latin,
   }) async {
+    File? copy;
+    try {
+      copy = await _uprightCopy(photo);
+      final path = (copy ?? photo).path;
+      try {
+        return await _recognize(path, script);
+      } catch (error) {
+        if (script == PactOcrScript.latin) rethrow;
+        try {
+          return await _recognize(path, PactOcrScript.latin);
+        } catch (_) {
+          throw TextScanException.from(error);
+        }
+      }
+    } catch (error) {
+      final failure = TextScanException.from(error);
+      debugPrint('PACT text scan failed: ${failure.code}');
+      throw failure;
+    } finally {
+      if (copy != null) {
+        try {
+          await copy.parent.delete(recursive: true);
+        } catch (_) {
+          // The system clears the temporary folder later.
+        }
+      }
+    }
+  }
+
+  /// Returns null when a copy cannot be made; the original file is used.
+  static Future<File?> _uprightCopy(File photo) async {
+    try {
+      final prepared = await prepareForTextScan(await photo.readAsBytes());
+      if (prepared == null) return null;
+      final base = await getTemporaryDirectory();
+      final folder = await base.createTemp('pact-text-');
+      final file = File('${folder.path}${Platform.pathSeparator}scan.jpg');
+      await file.writeAsBytes(prepared, flush: true);
+      return file;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<String> _recognize(String path, PactOcrScript script) async {
     final recognizer = TextRecognizer(script: _script(script));
     try {
       final result = await recognizer.processImage(
-        InputImage.fromFilePath(photo.path),
+        InputImage.fromFilePath(path),
       );
       // Blocks usually represent paragraphs or columns. Keep their separation
       // and the line breaks supplied by the recognizer for an editable draft.
@@ -80,7 +179,7 @@ class DocumentCaptureService {
           .where((block) => block.isNotEmpty)
           .join('\n\n');
     } finally {
-      recognizer.close();
+      await recognizer.close();
     }
   }
 }

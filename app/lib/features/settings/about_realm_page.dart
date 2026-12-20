@@ -68,7 +68,7 @@ class _AboutRealmPageState extends State<AboutRealmPage>
     'Almost pasted a production token into the family group. Never again.',
     'If SQLite can’t save it, honestly it wasn’t meant to survive.',
     'I wrote tests so my future self stops yelling at my past self.',
-    'Everyone’s an AI engineer now until the Wi-Fi drops for 4 seconds.',
+    'Everyone’s a network engineer now until the Wi-Fi drops for 4 seconds.',
     'No, I don’t want a free 7-day cloud trial with my credit card.',
     'My coffee has achieved root privileges over my nervous system.',
     'Documentation is just a love letter to whoever opens this repo next.',
@@ -442,7 +442,7 @@ class _AboutRealmPageState extends State<AboutRealmPage>
   final KonamiTracker _konami = KonamiTracker();
   final FocusNode _pageFocus = FocusNode();
 
-  static const _appVersion = '16.3.0';
+  static const _appVersion = '16.4.0';
 
   DateTime get _today => widget.now?.call() ?? DateTime.now();
 
@@ -643,6 +643,8 @@ class _AboutRealmPageState extends State<AboutRealmPage>
         '7-TAP HACKER: Unlocked the secret Truth Log instead of sleeping.',
       );
       unawaited(PactAchievements.instance.unlock(PactAchievement.foundSecret));
+      // A tap-count toast would otherwise cover the room's Leave button.
+      ScaffoldMessenger.of(context).hideCurrentSnackBar();
       unawaited(
         Navigator.push<void>(
           context,
@@ -1007,22 +1009,12 @@ class _AboutRealmPageState extends State<AboutRealmPage>
   }
 
   /// Keyboard and gesture listeners for the Konami code, the retro theme,
-  /// December snow, and the scroll-speed narrator.
+  /// and the scroll-speed narrator.
   Widget _wrapBody(BuildContext context, Widget content) {
-    final reducedMotion = MediaQuery.disableAnimationsOf(context);
-    final snowy = !_serious && _today.month == 12;
     Widget body = NotificationListener<ScrollNotification>(
       onNotification: _onScroll,
       child: content,
     );
-    if (snowy) {
-      body = Stack(
-        children: [
-          Positioned.fill(child: body),
-          Positioned.fill(child: SnowOverlay(animate: !reducedMotion)),
-        ],
-      );
-    }
     if (_retro) {
       final base = Theme.of(context);
       const green = Color(0xFF33FF66);
@@ -1175,7 +1167,7 @@ class _AboutRealmPageState extends State<AboutRealmPage>
                       const SizedBox(height: 4),
                       Text(
                         _serious
-                            ? 'Version 16.3. Local-first notes and photos for Android and Windows.'
+                            ? 'Version 16.4. Local-first notes and photos for Android and Windows.'
                             : 'Welcome to About. You’re one of ~4 humans who ever click this.',
                         style: TextStyle(
                           fontFamily: 'monospace',
@@ -1565,15 +1557,6 @@ class _AboutRealmPageState extends State<AboutRealmPage>
                           ),
                           icon: const Icon(Icons.mail_outline, size: 16),
                           label: const Text('suvra.stg@gmail.com'),
-                        ),
-                        OutlinedButton.icon(
-                          key: const Key('copy-github-btn'),
-                          onPressed: () => _copyText(
-                            'https://github.com/SuvraSandeep/',
-                            'Copied GitHub URL: github.com/SuvraSandeep/',
-                          ),
-                          icon: const Icon(Icons.code, size: 16),
-                          label: const Text('GitHub'),
                         ),
                         OutlinedButton.icon(
                           key: const Key('copy-linkedin-btn'),

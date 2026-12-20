@@ -5240,6 +5240,39 @@ class LocalItemRepository implements ItemStore {
     return restored;
   }
 
+  /// A deleted note keeps its topic links on this device. A restored note
+  /// gets a new ID, so copy the topics that still exist and do not name a
+  /// photo; the topic is the note's title.
+  static Future<List<String>> _carryTopicsToRestored(
+    DatabaseExecutor executor,
+    String oldId,
+    String newId,
+  ) async {
+    final rows = await executor.rawQuery(
+      '''
+      SELECT it.topic_id FROM item_topics it
+      JOIN collections c ON c.id = it.topic_id
+      WHERE it.item_id = ? AND c.kind = 'topic' AND c.deleted_at IS NULL
+        AND NOT EXISTS (
+          SELECT 1 FROM photo_topics pt JOIN photos p ON p.id = pt.photo_id
+          WHERE pt.topic_id = it.topic_id AND p.deleted_at IS NULL
+            AND p.note_id IS NULL
+        )
+      ORDER BY it.topic_id
+      LIMIT 20
+      ''',
+      [oldId],
+    );
+    final ids = [for (final row in rows) row['topic_id'] as String];
+    for (final topicId in ids) {
+      await executor.insert('item_topics', {
+        'item_id': newId,
+        'topic_id': topicId,
+      }, conflictAlgorithm: ConflictAlgorithm.ignore);
+    }
+    return ids;
+  }
+
   Future<LocalItem> _restoreNoteFromBin(String id) async {
     await purgeExpiredBin();
     return _database.transaction((transaction) async {
@@ -5274,6 +5307,11 @@ class LocalItemRepository implements ItemStore {
         'is_pinned': old.isPinned ? 1 : 0,
         'folder_id': targetFolderId,
       });
+      final topicIds = await _carryTopicsToRestored(
+        transaction,
+        id,
+        restoredId,
+      );
       await _appendSnapshot(transaction, restoredId, 'upsert');
       await transaction.delete('recycle_bin', where: 'id = ?', whereArgs: [id]);
       return LocalItem(
@@ -5282,6 +5320,7 @@ class LocalItemRepository implements ItemStore {
         createdAt: now,
         isPinned: old.isPinned,
         folderId: targetFolderId,
+        topicIds: topicIds,
       );
     });
   }
@@ -5321,6 +5360,7 @@ class LocalItemRepository implements ItemStore {
           'is_pinned': old.isPinned ? 1 : 0,
           'folder_id': targetFolderId,
         });
+        await _carryTopicsToRestored(transaction, old.id, id);
         await _appendSnapshot(transaction, id, 'upsert');
         await transaction.delete(
           'recycle_bin',

@@ -214,47 +214,15 @@ class _BugWhackGameState extends State<BugWhackGame> {
 }
 
 // ---------------------------------------------------------------------------
-// Guess the commit
+// Guess the release
 
-/// Real lines from the QA change log and who made the change.
-const commitQuiz = <(String, String, String)>[
-  (
-    'Set up the shared handoff file so several AIs could take turns.',
-    'Antigravity',
-    'CHG-0010',
-  ),
-  (
-    'Gave notes Topic-based titles and split To-Do into its own section.',
-    'Antigravity',
-    'CHG-0111',
-  ),
-  (
-    'Deployed the PACT Web relay and smoke-launched pact.exe on Windows.',
-    'Antigravity',
-    'CHG-0111-WEB',
-  ),
-  ('Put the Camera button back into the real app shell.', 'Codex', 'CHG-0118'),
-  (
-    'Fixed a release build that wanted Korean text classes it never used.',
-    'Codex',
-    'CHG-0116',
-  ),
-  (
-    'Added the first-run tour and moved Help after Settings.',
-    'Codex',
-    'CHG-0114',
-  ),
-  (
-    'Removed the Tasks section and made photos behave like notes.',
-    'Claude',
-    'CHG-0119',
-  ),
-  ('Opened a museum of dead bugs on the About page.', 'Claude', 'CHG-0120'),
-  ('Reported that the Camera button had gone missing.', 'Suvra', 'CHG-0118'),
-  ('Decided topic names must be unique in every folder.', 'Suvra', 'CHG-0120'),
+/// Real release notes: the plain change, the version that shipped it, and its
+/// tagline. Built from [releaseTaglines] so the quiz stays true.
+final commitQuiz = <(String, String, String)>[
+  for (final release in releaseTaglines) (release.$3, release.$1, release.$2),
 ];
 
-const _quizAuthors = ['Codex', 'Antigravity', 'Claude', 'Suvra'];
+final _quizAuthors = [for (final release in releaseTaglines) release.$1];
 
 class GuessTheCommitGame extends StatefulWidget {
   const GuessTheCommitGame({super.key, this.sounds = false, this.random});
@@ -289,8 +257,8 @@ class _GuessTheCommitGameState extends State<GuessTheCommitGame> {
     setState(() {
       if (right) _correct++;
       _feedback = right
-          ? 'Correct: ${question.$2} (${question.$3}).'
-          : 'Nope. That was ${question.$2} (${question.$3}).';
+          ? 'Correct: v${question.$2}. “${question.$3}”'
+          : 'Nope. That was v${question.$2}. “${question.$3}”';
       _round++;
     });
     if (_done && _correct >= 4) {
@@ -313,13 +281,13 @@ class _GuessTheCommitGameState extends State<GuessTheCommitGame> {
     return _gameCard(
       theme,
       'game-guess-commit',
-      'Guess the commit',
-      'Real changes from the change log. Who made each one?',
+      'Guess the release',
+      'Real release notes. Which version shipped each one?',
       [
         if (_done) ...[
           Text(
             'You got $_correct of $_rounds. '
-            '${_correct >= 4 ? 'You know this project better than its documentation does.' : 'The change log is public, at least internally.'}',
+            '${_correct >= 4 ? 'You know this project better than its documentation does.' : 'The release notes are right there, a little further down.'}',
           ),
           const SizedBox(height: 8),
           OutlinedButton(
@@ -346,7 +314,7 @@ class _GuessTheCommitGameState extends State<GuessTheCommitGame> {
                 OutlinedButton(
                   key: Key('guess-commit-$author'),
                   onPressed: () => _answer(author),
-                  child: Text(author),
+                  child: Text('v$author'),
                 ),
             ],
           ),
@@ -789,8 +757,8 @@ class HowThisPageWasMade extends StatelessWidget {
     final facts = [
       'App version: $version',
       'Database schema: ${LocalItemRepository.schemaVersion}',
-      'Change IDs so far: CHG-0001 to CHG-0121',
-      'Numbered test cases: TC-001 to TC-110',
+      'Change IDs so far: CHG-0001 to CHG-0125',
+      'Numbered test cases: TC-001 to TC-111',
       'Dead bugs in the museum: ${deadBugs.length}',
     ];
     const madeUp = [
@@ -840,16 +808,19 @@ class HowThisPageWasMade extends StatelessWidget {
 }
 
 const _chat = <(String, String)>[
-  ('Suvra', 'The About page needs to be extraordinarily fun.'),
-  ('Claude', 'Proposing a museum of dead bugs. Serif font, very dignified.'),
-  ('Codex', 'Serif? We have checksums older than that idea.'),
-  ('Antigravity', 'Can the font float? Asking for myself.'),
-  ('Suvra', 'Can it ship before the competition?'),
+  ('Suvra (product owner)', 'The About page needs to be extraordinarily fun.'),
   (
-    'Claude',
+    'Suvra (developer)',
+    'Proposing a museum of dead bugs. Serif font, very dignified.',
+  ),
+  ('Suvra (tester)', 'Serif? I have open bugs older than that idea.'),
+  ('Suvra at 2 AM', 'Can the font float? Asking for myself.'),
+  ('Suvra (product owner)', 'Can it ship before the competition?'),
+  (
+    'Suvra (developer)',
     'It can ship before the tests run. Whether it should is a different meeting.',
   ),
-  ('Codex', 'Logged as CHG-0121. Test result: Not run. Honesty: Pass.'),
+  ('Suvra (tester)', 'Logged it. Test result: Not run. Honesty: Pass.'),
 ];
 
 class CommitteeChat extends StatelessWidget {
@@ -873,7 +844,7 @@ class CommitteeChat extends StatelessWidget {
               ),
             ),
             Text(
-              'Dramatization. These messages were never sent.',
+              'Dramatization. One person, four hats, zero meetings.',
               style: theme.textTheme.bodySmall,
             ),
             const SizedBox(height: 8),
@@ -1023,7 +994,7 @@ class _FooterContractState extends State<FooterContract> {
 }
 
 // ---------------------------------------------------------------------------
-// Konami code, snow and the anniversary carnival
+// Konami code and the anniversary carnival
 
 /// Remembers the last ten directions or taps and reports the Konami code:
 /// up, up, down, down, left, right, left, right, then B and A (or two taps).
@@ -1063,82 +1034,6 @@ class KonamiTracker {
   }
 }
 
-/// Falling snow for December: one slow fall when the page opens, then the
-/// flakes rest. Static flakes when motion is reduced.
-class SnowOverlay extends StatefulWidget {
-  const SnowOverlay({super.key, required this.animate});
-
-  final bool animate;
-
-  @override
-  State<SnowOverlay> createState() => _SnowOverlayState();
-}
-
-class _SnowOverlayState extends State<SnowOverlay>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(seconds: 12),
-  );
-  final List<(double, double, double)> _flakes = [
-    for (var i = 0; i < 40; i++)
-      (
-        math.Random(i).nextDouble(),
-        math.Random(i * 7 + 3).nextDouble(),
-        1.5 + math.Random(i * 13).nextDouble() * 2.5,
-      ),
-  ];
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.animate) _controller.forward();
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) => IgnorePointer(
-    child: ExcludeSemantics(
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, _) => CustomPaint(
-          key: const Key('about-snow'),
-          painter: _SnowPainter(
-            _flakes,
-            widget.animate ? _controller.value : 0,
-          ),
-          size: Size.infinite,
-        ),
-      ),
-    ),
-  );
-}
-
-class _SnowPainter extends CustomPainter {
-  const _SnowPainter(this.flakes, this.t);
-
-  final List<(double, double, double)> flakes;
-  final double t;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()..color = const Color(0xCCFFFFFF);
-    for (final (x, y, r) in flakes) {
-      final dy = (y + t * (0.6 + r / 6)) % 1.0;
-      final dx = x + math.sin((t + y) * math.pi * 2) * 0.01;
-      canvas.drawCircle(Offset(dx * size.width, dy * size.height), r, paint);
-    }
-  }
-
-  @override
-  bool shouldRepaint(_SnowPainter oldDelegate) => oldDelegate.t != t;
-}
-
 /// The first private commit was made on 24 November 2026.
 final pactBirthday = DateTime(2026, 11, 24);
 
@@ -1173,8 +1068,9 @@ class BugCarnivalBanner extends StatelessWidget {
 
 /// Hot takes revealed by long-pressing a committee member.
 const committeeHotTakes = <String, String>{
-  'Suvra (the human)': '“If it is not in the change log, it did not happen.”',
-  'Codex': '“Checksums are a love language.”',
-  'Antigravity': '“Gravity is just a default setting.”',
-  'Claude': '“Every catch block deserves its own error message.”',
+  'Suvra the product owner':
+      '“If it is not in the change log, it did not happen.”',
+  'Suvra the developer': '“Checksums are a love language.”',
+  'Suvra the tester': '“Every catch block deserves its own error message.”',
+  'Suvra at 2 AM': '“Gravity is just a default setting.”',
 };

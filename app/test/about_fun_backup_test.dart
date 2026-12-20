@@ -228,7 +228,7 @@ void main() {
     expect(find.textContaining('Round over'), findsOneWidget);
   });
 
-  testWidgets('Guess the commit scores five rounds', (tester) async {
+  testWidgets('Guess the release scores five rounds', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
@@ -239,7 +239,7 @@ void main() {
       ),
     );
     for (var i = 0; i < 5; i++) {
-      await tester.tap(find.byKey(const Key('guess-commit-Codex')));
+      await tester.tap(find.byKey(const Key('guess-commit-16.3')));
       await tester.pump();
     }
     expect(find.textContaining('of 5'), findsOneWidget);
@@ -267,14 +267,14 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('December brings snow and the birthday brings a carnival', (
+  testWidgets('December has no snow and the birthday brings a carnival', (
     tester,
   ) async {
     await tester.pumpWidget(
       MaterialApp(home: AboutRealmPage(now: () => DateTime(2027, 12, 20))),
     );
     await tester.pump();
-    expect(find.byKey(const Key('about-snow')), findsOneWidget);
+    expect(find.byKey(const Key('about-snow')), findsNothing);
     await tester.pumpWidget(
       MaterialApp(home: AboutRealmPage(now: () => DateTime(2027, 11, 24))),
     );

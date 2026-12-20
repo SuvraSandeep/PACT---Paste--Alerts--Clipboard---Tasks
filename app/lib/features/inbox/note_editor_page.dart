@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../data/local_item_repository.dart';
@@ -439,6 +440,8 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
     text: widget.item?.body ?? widget.initialText ?? '',
   );
   late final TextEditingController _topicController = TextEditingController();
+  late final FocusNode _titleFocusNode = FocusNode();
+  Set<String> _photoTopicIds = const {};
   late final UndoHistoryController _undoController = UndoHistoryController();
   late final FocusNode _editorFocusNode = FocusNode();
   late final ScrollController _editorScrollController = ScrollController();
@@ -709,7 +712,45 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
   void _onTopicChanged() {
     if (_tabs.isEmpty) return;
     _activeTab.topicName = _topicController.text;
-    if (mounted) setState(() {});
+    if (mounted) setState(() => _error = null);
+  }
+
+  /// Enter in the title moves to the note, like a paper notebook.
+  void _focusBody() {
+    if (_activeIsTodo && !_rawTodoTextMode && _todoRows.isNotEmpty) {
+      _todoRows.first.focusNode.requestFocus();
+    } else {
+      _editorFocusNode.requestFocus();
+    }
+  }
+
+  /// A problem with the typed title that would stop Save, shown under the
+  /// title while typing. [moveTo] is the folder that already owns the title.
+  ({String message, PactCollection? moveTo})? _titleProblem() {
+    if (_tabs.isEmpty || widget.repository is! LocalItemRepository) {
+      return null;
+    }
+    final name = _topicController.text.trim();
+    if (name.isEmpty || name == _activeTab.savedTopicName.trim()) return null;
+    final folderId = _activeTab.item?.folderId ?? _newFolderId;
+    for (final topic in _topics) {
+      if (topic.name.trim().toLowerCase() != name.toLowerCase()) continue;
+      if (_photoTopicIds.contains(topic.id)) {
+        return (
+          message: 'A photo already uses this name. Pick another title.',
+          moveTo: null,
+        );
+      }
+      final owner = topic.parentFolderId ?? LocalItemRepository.inboxFolderId;
+      if (owner == folderId) return null;
+      final folder = _folders.where((f) => f.id == owner).firstOrNull;
+      return (
+        message:
+            '"${topic.name}" is already a title in ${folder?.name ?? 'another folder'}. Titles are unique, so pick another or save it there.',
+        moveTo: folder,
+      );
+    }
+    return null;
   }
 
   Future<void> _loadCollectionMetadata() async {
@@ -718,10 +759,12 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
     try {
       final folders = await repo.listCollections('folder');
       final topics = await repo.listCollections('topic');
+      final photoTopicIds = await repo.photoNamedTopicIds();
       if (!mounted) return;
       setState(() {
         _folders = folders;
         _topics = topics;
+        _photoTopicIds = photoTopicIds;
         for (final tab in _tabs) {
           final resolved = _resolveTopicNameFromCollections(
             tab.item,
@@ -736,6 +779,16 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
               if (tab == _activeTab) {
                 _topicController.text = resolved;
               }
+            }
+            // A title-only note stores its title as the body. Show an empty
+            // note under the title instead of the same words twice.
+            if (tab.item != null &&
+                !tab.isTodoMode &&
+                tab.savedBody.trim() == resolved &&
+                tab.draftBody == tab.savedBody) {
+              tab.savedBody = '';
+              tab.draftBody = '';
+              if (tab == _activeTab) _body.text = '';
             }
           }
         }
@@ -873,80 +926,121 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
     );
   }
 
+  /// The title row, like Google Keep: a large, borderless Title above the
+  /// note. The title is the note's topic, so the folder sits next to it and
+  /// a clash with another folder is explained while typing.
   Widget _buildTopicHeaderBar(ThemeData theme) {
     final activeFolderId = _activeTab.item?.folderId ?? _newFolderId;
     final folderTopics = _topics
         .where(
           (t) =>
               (t.parentFolderId ?? LocalItemRepository.inboxFolderId) ==
-              activeFolderId,
+                  activeFolderId &&
+              !_photoTopicIds.contains(t.id),
         )
         .toList(growable: false);
     final isLocalRepo = widget.repository is LocalItemRepository;
+    final problem = _titleProblem();
+    final moveTo = problem?.moveTo;
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 8),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (isLocalRepo) ...[
-            ActionChip(
-              key: const Key('note-editor-folder-chip'),
-              avatar: const Icon(Icons.folder_outlined, size: 16),
-              label: Text(_currentFolderName()),
-              visualDensity: VisualDensity.compact,
-              onPressed: _activeTab.item == null
-                  ? _chooseNewFolder
-                  : _organizeActive,
+          TextField(
+            key: const Key('note-editor-topic-name'),
+            controller: _topicController,
+            focusNode: _titleFocusNode,
+            textInputAction: TextInputAction.next,
+            textCapitalization: TextCapitalization.sentences,
+            maxLength: 60,
+            maxLines: 1,
+            onSubmitted: (_) => _focusBody(),
+            style: theme.textTheme.headlineSmall?.copyWith(
+              fontWeight: FontWeight.w700,
             ),
-            const SizedBox(width: 8),
-          ],
-          Expanded(
-            child: TextField(
-              key: const Key('note-editor-topic-name'),
-              controller: _topicController,
-              textInputAction: TextInputAction.next,
-              style: theme.textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w700,
+            decoration: InputDecoration(
+              hintText: _activeIsTodo ? 'List title' : 'Title',
+              helperText: problem == null
+                  ? 'The title is also the topic, so you can find it in Folders.'
+                  : null,
+              errorText: problem?.message,
+              errorMaxLines: 3,
+              filled: false,
+              isDense: true,
+              counterText: '',
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 4,
+                vertical: 8,
               ),
-              decoration: InputDecoration(
-                isDense: true,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 9,
-                ),
-                hintText: _activeIsTodo
-                    ? 'To-do list name (topic)…'
-                    : 'Note name (topic)…',
-                prefixIcon: const Icon(Icons.tag, size: 18),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(10),
-                  borderSide: BorderSide(
-                    color: theme.colorScheme.outlineVariant.withValues(
-                      alpha: 0.6,
-                    ),
-                  ),
-                ),
-              ),
+              border: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              focusedBorder: InputBorder.none,
+              errorBorder: InputBorder.none,
+              focusedErrorBorder: InputBorder.none,
             ),
           ),
-          if (isLocalRepo && folderTopics.isNotEmpty) ...[
-            const SizedBox(width: 4),
-            PopupMenuButton<String>(
-              key: const Key('note-editor-pick-topic'),
-              tooltip: 'Choose existing topic in folder',
-              icon: const Icon(Icons.arrow_drop_down_circle_outlined, size: 20),
-              onSelected: (name) {
-                _topicController.text = name;
-              },
-              itemBuilder: (_) => [
-                for (final topic in folderTopics)
-                  PopupMenuItem<String>(
-                    value: topic.name,
-                    child: Text(topic.name),
+          if (isLocalRepo)
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                ActionChip(
+                  key: const Key('note-editor-folder-chip'),
+                  avatar: const Icon(Icons.folder_outlined, size: 16),
+                  label: Text(_currentFolderName()),
+                  tooltip: _activeTab.item == null
+                      ? 'Choose the folder for this note'
+                      : 'Change folder and topics',
+                  onPressed: _activeTab.item == null
+                      ? _chooseNewFolder
+                      : _organizeActive,
+                ),
+                if (moveTo != null && _activeTab.item == null)
+                  TextButton.icon(
+                    key: const Key('note-editor-use-title-folder'),
+                    onPressed: () => setState(() {
+                      _newFolderId = moveTo.id;
+                      _newTopicId = null;
+                    }),
+                    icon: const Icon(Icons.drive_file_move_outline, size: 18),
+                    label: Text('Save in ${moveTo.name}'),
+                  ),
+                if (folderTopics.isNotEmpty)
+                  PopupMenuButton<String>(
+                    key: const Key('note-editor-pick-topic'),
+                    tooltip: 'Use a title that already exists in this folder',
+                    onSelected: (name) {
+                      _topicController.text = name;
+                      _focusBody();
+                    },
+                    itemBuilder: (_) => [
+                      for (final topic in folderTopics)
+                        PopupMenuItem<String>(
+                          value: topic.name,
+                          child: Text(topic.name),
+                        ),
+                    ],
+                    child: const Padding(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 12,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.tag, size: 18),
+                          SizedBox(width: 4),
+                          Text('Existing titles'),
+                          Icon(Icons.arrow_drop_down, size: 18),
+                        ],
+                      ),
+                    ),
                   ),
               ],
             ),
-          ],
         ],
       ),
     );
@@ -1278,11 +1372,37 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
       final topicText = _topicController.text.trim();
       tab.topicName = topicText;
       var effectiveBody = _body.text;
+      // A title-only note keeps an empty note box on screen.
+      final titleOnly =
+          !tab.isTodoMode &&
+          _body.text.trim().isEmpty &&
+          topicText.isNotEmpty &&
+          _pendingAttachments.isEmpty;
       if (tab.isTodoMode) {
         effectiveBody = normalizeTodoBody(effectiveBody);
+      } else if (effectiveBody.trim().isEmpty && topicText.isNotEmpty) {
+        // A title-only note, like Keep. The title is kept as the body too.
+        effectiveBody = topicText;
       } else if (effectiveBody.trim().isEmpty &&
           _pendingAttachments.isNotEmpty) {
         effectiveBody = 'Photo note (${_pendingAttachments.first.name})';
+      }
+      // Check before any topic is created, so a failed save leaves nothing
+      // behind.
+      if (effectiveBody.trim().isEmpty) {
+        setState(
+          () => _error = tab.isTodoMode
+              ? 'Add at least one item to this list before saving.'
+              : 'Write a title or a note before saving.',
+        );
+        return;
+      }
+      if (effectiveBody.trim().length > LocalItemRepository.maxBodyLength) {
+        setState(
+          () => _error =
+              'This note is too long. Keep it under ${LocalItemRepository.maxBodyLength} characters.',
+        );
+        return;
       }
 
       if (item == null) {
@@ -1304,9 +1424,9 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
           created = await widget.repository.createText(effectiveBody);
         }
         tab.item = created;
-        tab.savedBody = effectiveBody;
+        tab.savedBody = titleOnly ? '' : effectiveBody;
         tab.savedTopicName = topicText;
-        if (_body.text != effectiveBody) {
+        if (!titleOnly && _body.text != effectiveBody) {
           _body.text = effectiveBody;
         }
         _anySavedInSession = true;
@@ -1326,7 +1446,8 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
           await _loadAttachments();
         }
       } else if (tab.isDirty) {
-        final bodyChanged = effectiveBody != tab.savedBody;
+        final bodyChanged =
+            effectiveBody != (titleOnly ? item.body : tab.savedBody);
         if (bodyChanged) {
           await widget.repository.updateText(item.id, effectiveBody);
         }
@@ -1352,9 +1473,9 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
           folderId: item.folderId,
           topicIds: nextTopicIds,
         );
-        tab.savedBody = effectiveBody;
+        tab.savedBody = titleOnly ? '' : effectiveBody;
         tab.savedTopicName = topicText;
-        if (_body.text != effectiveBody) {
+        if (!titleOnly && _body.text != effectiveBody) {
           _body.text = effectiveBody;
         }
         _anySavedInSession = true;
@@ -1416,6 +1537,9 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
     final repository = widget.repository;
     final item = _activeTab.item;
     if (repository is! LocalItemRepository || item == null) return;
+    final typedTitle = _topicController.text;
+    final titleWasEdited =
+        typedTitle.trim() != _activeTab.savedTopicName.trim();
     final changed = await showNoteOrganizer(context, repository, item);
     if (!changed || !mounted) return;
     final updated = await repository.activeTextNote(item.id);
@@ -1429,9 +1553,11 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
       );
       if (mounted) {
         setState(() {
-          _activeTab.topicName = refreshedName;
           _activeTab.savedTopicName = refreshedName;
-          _topicController.text = refreshedName;
+          // Keep a title the person typed but has not saved yet.
+          final shown = titleWasEdited ? typedTitle : refreshedName;
+          _activeTab.topicName = shown;
+          _topicController.text = shown;
         });
       }
     }
@@ -1836,6 +1962,7 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
   void dispose() {
     _topicController.removeListener(_onTopicChanged);
     _topicController.dispose();
+    _titleFocusNode.dispose();
     _disposeTodoRows();
     _body.removeListener(_onBodyOrSelectionChanged);
     _editorScrollController.removeListener(_syncGutterScroll);
@@ -2013,452 +2140,485 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) unawaited(_requestClose());
       },
-      child: Scaffold(
-        appBar: AppBar(
-          leading: IconButton(
-            tooltip: _activeIsTodo ? 'Back to to-do' : 'Back to notes',
-            icon: const Icon(Icons.arrow_back),
-            onPressed: _requestClose,
-          ),
-          title: Text(
-            (_activeTab.fileName != null &&
-                    (_activeTab.topicName.trim().isEmpty ||
-                        _activeTab.topicName.trim() ==
-                            _stripTxtExtension(_activeTab.fileName!)))
-                ? _activeTab.fileName!
-                : (_activeTab.topicName.trim().isNotEmpty
-                      ? _activeTab.topicName.trim()
-                      : (_activeTab.item?.isConflictCopy == true
-                            ? 'Review recovered edit'
-                            : _activeTab.item == null
-                            ? (_activeIsTodo ? 'New to-do' : 'New note')
-                            : (_activeIsTodo ? 'Edit to-do' : 'Edit note'))),
-          ),
-          actions: [
-            if (widget.repository is LocalItemRepository) ...[
+      child: CallbackShortcuts(
+        bindings: {
+          const SingleActivator(LogicalKeyboardKey.keyS, control: true): () =>
+              unawaited(_save()),
+          const SingleActivator(LogicalKeyboardKey.keyS, meta: true): () =>
+              unawaited(_save()),
+        },
+        child: Scaffold(
+          appBar: AppBar(
+            leading: IconButton(
+              tooltip: _activeIsTodo ? 'Back to to-do' : 'Back to notes',
+              icon: const Icon(Icons.arrow_back),
+              onPressed: _requestClose,
+            ),
+            title: Text(
+              (_activeTab.fileName != null &&
+                      (_activeTab.topicName.trim().isEmpty ||
+                          _activeTab.topicName.trim() ==
+                              _stripTxtExtension(_activeTab.fileName!)))
+                  ? _activeTab.fileName!
+                  : (_activeTab.topicName.trim().isNotEmpty
+                        ? _activeTab.topicName.trim()
+                        : (_activeTab.item?.isConflictCopy == true
+                              ? 'Review recovered edit'
+                              : _activeTab.item == null
+                              ? (_activeIsTodo ? 'New to-do' : 'New note')
+                              : (_activeIsTodo ? 'Edit to-do' : 'Edit note'))),
+            ),
+            actions: [
+              if (widget.repository is LocalItemRepository) ...[
+                IconButton(
+                  key: const Key('note-editor-attach-photo'),
+                  tooltip: _attaching ? 'Attaching photo…' : 'Attach photo',
+                  onPressed: _attaching || _saving
+                      ? null
+                      : _pickAndAttachPhotos,
+                  icon: const Icon(Icons.add_photo_alternate_outlined),
+                ),
+                IconButton(
+                  key: const Key('note-editor-organize'),
+                  tooltip: _activeTab.item == null
+                      ? 'Choose folder'
+                      : 'Folder & topics',
+                  onPressed: _activeTab.item == null
+                      ? _chooseNewFolder
+                      : _organizeActive,
+                  icon: const Icon(Icons.folder_outlined),
+                ),
+              ],
               IconButton(
-                key: const Key('note-editor-attach-photo'),
-                tooltip: _attaching ? 'Attaching photo…' : 'Attach photo',
-                onPressed: _attaching || _saving ? null : _pickAndAttachPhotos,
-                icon: const Icon(Icons.add_photo_alternate_outlined),
+                key: const Key('note-editor-search-toggle'),
+                tooltip: 'Find & Replace',
+                onPressed: _toggleFindBar,
+                icon: Icon(
+                  Icons.search,
+                  color: _showFindBar ? theme.colorScheme.primary : null,
+                ),
               ),
               IconButton(
-                key: const Key('note-editor-organize'),
-                tooltip: _activeTab.item == null
-                    ? 'Choose folder'
-                    : 'Folder & topics',
-                onPressed: _activeTab.item == null
-                    ? _chooseNewFolder
-                    : _organizeActive,
-                icon: const Icon(Icons.folder_outlined),
+                tooltip: 'Save as .txt',
+                onPressed: _exporting || _saving ? null : _exportTxt,
+                icon: const Icon(Icons.save_alt),
               ),
+              TextButton.icon(
+                onPressed: _saving || _exporting ? null : _save,
+                icon: const Icon(Icons.check),
+                label: Text(_saving ? 'Saving…' : 'Save'),
+              ),
+              const SizedBox(width: 8),
             ],
-            IconButton(
-              key: const Key('note-editor-search-toggle'),
-              tooltip: 'Find & Replace',
-              onPressed: _toggleFindBar,
-              icon: Icon(
-                Icons.search,
-                color: _showFindBar ? theme.colorScheme.primary : null,
-              ),
-            ),
-            IconButton(
-              tooltip: 'Save as .txt',
-              onPressed: _exporting || _saving ? null : _exportTxt,
-              icon: const Icon(Icons.save_alt),
-            ),
-            TextButton.icon(
-              onPressed: _saving || _exporting ? null : _save,
-              icon: const Icon(Icons.check),
-              label: Text(_saving ? 'Saving…' : 'Save'),
-            ),
-            const SizedBox(width: 8),
-          ],
-        ),
-        body: SafeArea(
-          child: Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 900),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (_tabs.length > 1) _buildTabStrip(theme),
-                  _buildFindBar(theme),
-                  Expanded(
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          if (_activeTab.item?.isConflictCopy == true)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 12),
-                              child: Wrap(
-                                spacing: 12,
-                                runSpacing: 8,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  Text(
-                                    'This copy preserves a competing edit. Compare it with the original note if present. You can keep, merge, or move this copy to Bin after review.',
-                                    style: theme.textTheme.bodyMedium,
-                                  ),
-                                  OutlinedButton.icon(
-                                    key: const Key('conflict-compare-button'),
-                                    onPressed: _openCompareDiff,
-                                    icon: const Icon(
-                                      Icons.compare_arrows,
-                                      size: 18,
+          ),
+          body: SafeArea(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 900),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (_tabs.length > 1) _buildTabStrip(theme),
+                    _buildFindBar(theme),
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (_activeTab.item?.isConflictCopy == true)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 12),
+                                child: Wrap(
+                                  spacing: 12,
+                                  runSpacing: 8,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    Text(
+                                      'This copy preserves a competing edit. Compare it with the original note if present. You can keep, merge, or move this copy to Bin after review.',
+                                      style: theme.textTheme.bodyMedium,
                                     ),
-                                    label: const Text('Compare versions'),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          if (_error != null)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 12),
-                              child: Text(
-                                _error!,
-                                style: TextStyle(
-                                  color: theme.colorScheme.error,
+                                    OutlinedButton.icon(
+                                      key: const Key('conflict-compare-button'),
+                                      onPressed: _openCompareDiff,
+                                      icon: const Icon(
+                                        Icons.compare_arrows,
+                                        size: 18,
+                                      ),
+                                      label: const Text('Compare versions'),
+                                    ),
+                                  ],
                                 ),
                               ),
-                            ),
-                          SingleChildScrollView(
-                            scrollDirection: Axis.horizontal,
-                            child: Row(
-                              children: [
-                                const Text('Align text'),
-                                const SizedBox(width: 12),
-                                IconButton(
-                                  tooltip: 'Align left',
-                                  onPressed: () =>
-                                      _align(PactTextAlignment.left),
-                                  icon: Icon(
-                                    Icons.format_align_left,
-                                    color:
-                                        widget.appearance.settings.alignment ==
-                                            PactTextAlignment.left
-                                        ? theme.colorScheme.primary
-                                        : null,
+                            _buildTopicHeaderBar(theme),
+                            if (_error != null)
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 12),
+                                child: Text(
+                                  _error!,
+                                  style: TextStyle(
+                                    color: theme.colorScheme.error,
                                   ),
                                 ),
-                                IconButton(
-                                  tooltip: 'Align center',
-                                  onPressed: () =>
-                                      _align(PactTextAlignment.center),
-                                  icon: Icon(
-                                    Icons.format_align_center,
-                                    color:
-                                        widget.appearance.settings.alignment ==
-                                            PactTextAlignment.center
-                                        ? theme.colorScheme.primary
-                                        : null,
+                              ),
+                            SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: [
+                                  const Text('Align text'),
+                                  const SizedBox(width: 12),
+                                  IconButton(
+                                    tooltip: 'Align left',
+                                    onPressed: () =>
+                                        _align(PactTextAlignment.left),
+                                    icon: Icon(
+                                      Icons.format_align_left,
+                                      color:
+                                          widget
+                                                  .appearance
+                                                  .settings
+                                                  .alignment ==
+                                              PactTextAlignment.left
+                                          ? theme.colorScheme.primary
+                                          : null,
+                                    ),
                                   ),
-                                ),
-                                IconButton(
-                                  tooltip: 'Align right',
-                                  onPressed: () =>
-                                      _align(PactTextAlignment.right),
-                                  icon: Icon(
-                                    Icons.format_align_right,
-                                    color:
-                                        widget.appearance.settings.alignment ==
-                                            PactTextAlignment.right
-                                        ? theme.colorScheme.primary
-                                        : null,
+                                  IconButton(
+                                    tooltip: 'Align center',
+                                    onPressed: () =>
+                                        _align(PactTextAlignment.center),
+                                    icon: Icon(
+                                      Icons.format_align_center,
+                                      color:
+                                          widget
+                                                  .appearance
+                                                  .settings
+                                                  .alignment ==
+                                              PactTextAlignment.center
+                                          ? theme.colorScheme.primary
+                                          : null,
+                                    ),
                                   ),
-                                ),
-                                _buildFormatDivider(theme),
-                                IconButton(
-                                  key: const Key('format-toggle-monospace'),
-                                  tooltip:
-                                      widget.appearance.settings.isMonospace
-                                      ? 'Monospace font (tap for proportional)'
-                                      : 'Proportional font (tap for monospace)',
-                                  onPressed: _toggleMonospace,
-                                  icon: Icon(
-                                    Icons.data_array,
-                                    color:
+                                  IconButton(
+                                    tooltip: 'Align right',
+                                    onPressed: () =>
+                                        _align(PactTextAlignment.right),
+                                    icon: Icon(
+                                      Icons.format_align_right,
+                                      color:
+                                          widget
+                                                  .appearance
+                                                  .settings
+                                                  .alignment ==
+                                              PactTextAlignment.right
+                                          ? theme.colorScheme.primary
+                                          : null,
+                                    ),
+                                  ),
+                                  _buildFormatDivider(theme),
+                                  IconButton(
+                                    key: const Key('format-toggle-monospace'),
+                                    tooltip:
                                         widget.appearance.settings.isMonospace
-                                        ? theme.colorScheme.primary
-                                        : null,
+                                        ? 'Monospace font (tap for proportional)'
+                                        : 'Proportional font (tap for monospace)',
+                                    onPressed: _toggleMonospace,
+                                    icon: Icon(
+                                      Icons.data_array,
+                                      color:
+                                          widget.appearance.settings.isMonospace
+                                          ? theme.colorScheme.primary
+                                          : null,
+                                    ),
                                   ),
-                                ),
-                                IconButton(
-                                  key: const Key('format-toggle-word-wrap'),
-                                  tooltip: widget.appearance.settings.wordWrap
-                                      ? 'Word wrap enabled (tap for no wrap)'
-                                      : 'Word wrap disabled (tap for wrap)',
-                                  onPressed: _toggleWordWrap,
-                                  icon: Icon(
-                                    Icons.wrap_text,
-                                    color: widget.appearance.settings.wordWrap
-                                        ? theme.colorScheme.primary
-                                        : null,
+                                  IconButton(
+                                    key: const Key('format-toggle-word-wrap'),
+                                    tooltip: widget.appearance.settings.wordWrap
+                                        ? 'Word wrap enabled (tap for no wrap)'
+                                        : 'Word wrap disabled (tap for wrap)',
+                                    onPressed: _toggleWordWrap,
+                                    icon: Icon(
+                                      Icons.wrap_text,
+                                      color: widget.appearance.settings.wordWrap
+                                          ? theme.colorScheme.primary
+                                          : null,
+                                    ),
                                   ),
-                                ),
-                                IconButton(
-                                  key: const Key('format-toggle-line-numbers'),
-                                  tooltip:
-                                      widget.appearance.settings.showLineNumbers
-                                      ? 'Hide line numbers'
-                                      : 'Show line numbers',
-                                  onPressed: _toggleLineNumbers,
-                                  icon: Icon(
-                                    Icons.format_list_numbered,
-                                    color:
+                                  IconButton(
+                                    key: const Key(
+                                      'format-toggle-line-numbers',
+                                    ),
+                                    tooltip:
                                         widget
                                             .appearance
                                             .settings
                                             .showLineNumbers
-                                        ? theme.colorScheme.primary
-                                        : null,
+                                        ? 'Hide line numbers'
+                                        : 'Show line numbers',
+                                    onPressed: _toggleLineNumbers,
+                                    icon: Icon(
+                                      Icons.format_list_numbered,
+                                      color:
+                                          widget
+                                              .appearance
+                                              .settings
+                                              .showLineNumbers
+                                          ? theme.colorScheme.primary
+                                          : null,
+                                    ),
                                   ),
-                                ),
-                                _buildFormatDivider(theme),
-                                IconButton(
-                                  key: const Key(
-                                    'format-toggle-markdown-preview',
+                                  _buildFormatDivider(theme),
+                                  IconButton(
+                                    key: const Key(
+                                      'format-toggle-markdown-preview',
+                                    ),
+                                    tooltip: _isPreviewMode
+                                        ? 'Switch to plain-text editor'
+                                        : 'Preview Markdown',
+                                    onPressed: () => setState(
+                                      () => _isPreviewMode = !_isPreviewMode,
+                                    ),
+                                    icon: Icon(
+                                      _isPreviewMode
+                                          ? Icons.edit_note
+                                          : Icons.visibility_outlined,
+                                      color: _isPreviewMode
+                                          ? theme.colorScheme.primary
+                                          : null,
+                                    ),
                                   ),
-                                  tooltip: _isPreviewMode
-                                      ? 'Switch to plain-text editor'
-                                      : 'Preview Markdown',
-                                  onPressed: () => setState(
-                                    () => _isPreviewMode = !_isPreviewMode,
+                                  _buildToolsMenu(theme),
+                                  IconButton(
+                                    key: const Key('note-editor-add-tab'),
+                                    tooltip: 'Open another note tab',
+                                    onPressed: _showOpenTabPicker,
+                                    icon: const Icon(Icons.note_add_outlined),
                                   ),
-                                  icon: Icon(
-                                    _isPreviewMode
-                                        ? Icons.edit_note
-                                        : Icons.visibility_outlined,
-                                    color: _isPreviewMode
-                                        ? theme.colorScheme.primary
-                                        : null,
-                                  ),
-                                ),
-                                _buildToolsMenu(theme),
-                                IconButton(
-                                  key: const Key('note-editor-add-tab'),
-                                  tooltip: 'Open another note tab',
-                                  onPressed: _showOpenTabPicker,
-                                  icon: const Icon(Icons.note_add_outlined),
-                                ),
-                                if (_activeIsTodo && _rawTodoTextMode) ...[
-                                  const SizedBox(width: 8),
-                                  OutlinedButton.icon(
-                                    key: const Key('todo-checklist-toggle'),
-                                    onPressed: () {
-                                      setState(() {
-                                        _rawTodoTextMode = false;
-                                        _rebuildTodoRowsFromBody(_body.text);
-                                      });
-                                    },
-                                    icon: const Icon(Icons.checklist, size: 16),
-                                    label: const Text('Checklist view'),
-                                  ),
+                                  if (_activeIsTodo && _rawTodoTextMode) ...[
+                                    const SizedBox(width: 8),
+                                    OutlinedButton.icon(
+                                      key: const Key('todo-checklist-toggle'),
+                                      onPressed: () {
+                                        setState(() {
+                                          _rawTodoTextMode = false;
+                                          _rebuildTodoRowsFromBody(_body.text);
+                                        });
+                                      },
+                                      icon: const Icon(
+                                        Icons.checklist,
+                                        size: 16,
+                                      ),
+                                      label: const Text('Checklist view'),
+                                    ),
+                                  ],
                                 ],
-                              ],
-                            ),
-                          ),
-                          _buildTopicHeaderBar(theme),
-                          _buildAttachmentStrip(theme),
-                          Expanded(
-                            child: Container(
-                              decoration: BoxDecoration(
-                                color: theme.brightness == Brightness.dark
-                                    ? const Color(0xFF080D15)
-                                    : const Color(0xFFFFFFFF),
-                                borderRadius: BorderRadius.circular(14),
-                                border: Border.all(
-                                  color: theme.colorScheme.outlineVariant
-                                      .withValues(alpha: 0.4),
-                                ),
                               ),
-                              clipBehavior: Clip.antiAlias,
-                              child:
-                                  (_activeIsTodo &&
-                                      !_rawTodoTextMode &&
-                                      !_isPreviewMode)
-                                  ? _buildInteractiveTodoEditor(theme)
-                                  : IndexedStack(
-                                      index: _isPreviewMode ? 1 : 0,
-                                      children: [
-                                        LayoutBuilder(
-                                          builder: (context, constraints) {
-                                            final isMono = widget
-                                                .appearance
-                                                .settings
-                                                .isMonospace;
-                                            final isWrap = widget
-                                                .appearance
-                                                .settings
-                                                .wordWrap;
-                                            final showGutter = widget
-                                                .appearance
-                                                .settings
-                                                .showLineNumbers;
+                            ),
+                            _buildAttachmentStrip(theme),
+                            Expanded(
+                              child: Container(
+                                decoration: BoxDecoration(
+                                  color: theme.brightness == Brightness.dark
+                                      ? const Color(0xFF080D15)
+                                      : const Color(0xFFFFFFFF),
+                                  borderRadius: BorderRadius.circular(14),
+                                  border: Border.all(
+                                    color: theme.colorScheme.outlineVariant
+                                        .withValues(alpha: 0.4),
+                                  ),
+                                ),
+                                clipBehavior: Clip.antiAlias,
+                                child:
+                                    (_activeIsTodo &&
+                                        !_rawTodoTextMode &&
+                                        !_isPreviewMode)
+                                    ? _buildInteractiveTodoEditor(theme)
+                                    : IndexedStack(
+                                        index: _isPreviewMode ? 1 : 0,
+                                        children: [
+                                          LayoutBuilder(
+                                            builder: (context, constraints) {
+                                              final isMono = widget
+                                                  .appearance
+                                                  .settings
+                                                  .isMonospace;
+                                              final isWrap = widget
+                                                  .appearance
+                                                  .settings
+                                                  .wordWrap;
+                                              final showGutter = widget
+                                                  .appearance
+                                                  .settings
+                                                  .showLineNumbers;
 
-                                            final baseStyle =
-                                                theme.textTheme.bodyLarge ??
-                                                const TextStyle(fontSize: 15);
-                                            final editorStyle = baseStyle
-                                                .copyWith(
-                                                  fontFamily: isMono
-                                                      ? 'monospace'
-                                                      : null,
-                                                  fontSize: 15,
-                                                  height: 1.48,
-                                                );
-                                            final editorStrut =
-                                                StrutStyle.fromTextStyle(
-                                                  editorStyle,
-                                                  forceStrutHeight: true,
-                                                );
+                                              final baseStyle =
+                                                  theme.textTheme.bodyLarge ??
+                                                  const TextStyle(fontSize: 15);
+                                              final editorStyle = baseStyle
+                                                  .copyWith(
+                                                    fontFamily: isMono
+                                                        ? 'monospace'
+                                                        : null,
+                                                    fontSize: 15,
+                                                    height: 1.48,
+                                                  );
+                                              final editorStrut =
+                                                  StrutStyle.fromTextStyle(
+                                                    editorStyle,
+                                                    forceStrutHeight: true,
+                                                  );
 
-                                            final lines = _body.text.split(
-                                              '\n',
-                                            );
-                                            final gutterWidth = !showGutter
-                                                ? 0.0
-                                                : lines.length >= 1000
-                                                ? 50.0
-                                                : 40.0;
-                                            final viewportWidth =
-                                                (constraints.maxWidth -
-                                                        gutterWidth)
-                                                    .clamp(
-                                                      120.0,
-                                                      double.infinity,
-                                                    );
+                                              final lines = _body.text.split(
+                                                '\n',
+                                              );
+                                              final gutterWidth = !showGutter
+                                                  ? 0.0
+                                                  : lines.length >= 1000
+                                                  ? 50.0
+                                                  : 40.0;
+                                              final viewportWidth =
+                                                  (constraints.maxWidth -
+                                                          gutterWidth)
+                                                      .clamp(
+                                                        120.0,
+                                                        double.infinity,
+                                                      );
 
-                                            var maxLen = 0;
-                                            for (final line in lines) {
-                                              if (line.length > maxLen) {
-                                                maxLen = line.length;
+                                              var maxLen = 0;
+                                              for (final line in lines) {
+                                                if (line.length > maxLen) {
+                                                  maxLen = line.length;
+                                                }
                                               }
-                                            }
-                                            final estimatedWidth =
-                                                (maxLen + 15) * 10.0;
-                                            final contentWidth =
-                                                estimatedWidth > viewportWidth
-                                                ? estimatedWidth
-                                                : viewportWidth;
-                                            final wrapMaxWidth =
-                                                (viewportWidth - 24.0).clamp(
-                                                  60.0,
-                                                  double.infinity,
-                                                );
+                                              final estimatedWidth =
+                                                  (maxLen + 15) * 10.0;
+                                              final contentWidth =
+                                                  estimatedWidth > viewportWidth
+                                                  ? estimatedWidth
+                                                  : viewportWidth;
+                                              final wrapMaxWidth =
+                                                  (viewportWidth - 24.0).clamp(
+                                                    60.0,
+                                                    double.infinity,
+                                                  );
 
-                                            return Row(
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.stretch,
-                                              children: [
-                                                if (showGutter)
-                                                  _buildGutter(
-                                                    theme: theme,
-                                                    lines: lines,
-                                                    gutterWidth: gutterWidth,
-                                                    editorStyle: editorStyle,
-                                                    editorStrut: editorStrut,
-                                                    isWrap: isWrap,
-                                                    wrapMaxWidth: wrapMaxWidth,
-                                                  ),
-                                                Expanded(
-                                                  child: SingleChildScrollView(
-                                                    scrollDirection:
-                                                        Axis.horizontal,
-                                                    physics: isWrap
-                                                        ? const NeverScrollableScrollPhysics()
-                                                        : const ClampingScrollPhysics(),
-                                                    child: SizedBox(
-                                                      width: isWrap
-                                                          ? viewportWidth
-                                                          : contentWidth,
-                                                      child: TextField(
-                                                        key: const Key(
-                                                          'note-editor-body',
+                                              return Row(
+                                                crossAxisAlignment:
+                                                    CrossAxisAlignment.stretch,
+                                                children: [
+                                                  if (showGutter)
+                                                    _buildGutter(
+                                                      theme: theme,
+                                                      lines: lines,
+                                                      gutterWidth: gutterWidth,
+                                                      editorStyle: editorStyle,
+                                                      editorStrut: editorStrut,
+                                                      isWrap: isWrap,
+                                                      wrapMaxWidth:
+                                                          wrapMaxWidth,
+                                                    ),
+                                                  Expanded(
+                                                    child: SingleChildScrollView(
+                                                      scrollDirection:
+                                                          Axis.horizontal,
+                                                      physics: isWrap
+                                                          ? const NeverScrollableScrollPhysics()
+                                                          : const ClampingScrollPhysics(),
+                                                      child: SizedBox(
+                                                        width: isWrap
+                                                            ? viewportWidth
+                                                            : contentWidth,
+                                                        child: TextField(
+                                                          key: const Key(
+                                                            'note-editor-body',
+                                                          ),
+                                                          controller: _body,
+                                                          focusNode:
+                                                              _editorFocusNode,
+                                                          scrollController:
+                                                              _editorScrollController,
+                                                          undoController:
+                                                              _undoController,
+                                                          autofocus:
+                                                              widget.item ==
+                                                              null,
+                                                          expands: true,
+                                                          minLines: null,
+                                                          maxLines: null,
+                                                          maxLength:
+                                                              LocalItemRepository
+                                                                  .maxBodyLength,
+                                                          textAlignVertical:
+                                                              TextAlignVertical
+                                                                  .top,
+                                                          textAlign: widget
+                                                              .appearance
+                                                              .settings
+                                                              .alignment
+                                                              .textAlign,
+                                                          style: editorStyle,
+                                                          strutStyle:
+                                                              editorStrut,
+                                                          onChanged: (_) =>
+                                                              setState(
+                                                                () => _error =
+                                                                    null,
+                                                              ),
+                                                          decoration:
+                                                              const InputDecoration(
+                                                                filled: false,
+                                                                contentPadding:
+                                                                    EdgeInsets.symmetric(
+                                                                      horizontal:
+                                                                          12,
+                                                                      vertical:
+                                                                          12,
+                                                                    ),
+                                                                hintText: 'Write your note…',
+                                                                border:
+                                                                    InputBorder
+                                                                        .none,
+                                                                enabledBorder:
+                                                                    InputBorder
+                                                                        .none,
+                                                                focusedBorder:
+                                                                    InputBorder
+                                                                        .none,
+                                                                counterText: '',
+                                                              ),
                                                         ),
-                                                        controller: _body,
-                                                        focusNode:
-                                                            _editorFocusNode,
-                                                        scrollController:
-                                                            _editorScrollController,
-                                                        undoController:
-                                                            _undoController,
-                                                        autofocus:
-                                                            widget.item == null,
-                                                        expands: true,
-                                                        minLines: null,
-                                                        maxLines: null,
-                                                        maxLength:
-                                                            LocalItemRepository
-                                                                .maxBodyLength,
-                                                        textAlignVertical:
-                                                            TextAlignVertical
-                                                                .top,
-                                                        textAlign: widget
-                                                            .appearance
-                                                            .settings
-                                                            .alignment
-                                                            .textAlign,
-                                                        style: editorStyle,
-                                                        strutStyle: editorStrut,
-                                                        onChanged: (_) =>
-                                                            setState(() {}),
-                                                        decoration:
-                                                            const InputDecoration(
-                                                              filled: false,
-                                                              contentPadding:
-                                                                  EdgeInsets.symmetric(
-                                                                    horizontal:
-                                                                        12,
-                                                                    vertical:
-                                                                        12,
-                                                                  ),
-                                                              hintText: 'Write your note…',
-                                                              border:
-                                                                  InputBorder
-                                                                      .none,
-                                                              enabledBorder:
-                                                                  InputBorder
-                                                                      .none,
-                                                              focusedBorder:
-                                                                  InputBorder
-                                                                      .none,
-                                                              counterText: '',
-                                                            ),
                                                       ),
                                                     ),
                                                   ),
-                                                ),
-                                              ],
-                                            );
-                                          },
-                                        ),
-                                        NoteMarkdownPreview(
-                                          key: const Key(
-                                            'note-markdown-preview',
+                                                ],
+                                              );
+                                            },
                                           ),
-                                          markdown: _body.text,
-                                          textAlign: widget
-                                              .appearance
-                                              .settings
-                                              .alignment
-                                              .textAlign,
-                                          onToggleTaskLine:
-                                              _toggleMarkdownTaskLine,
-                                        ),
-                                      ],
-                                    ),
+                                          NoteMarkdownPreview(
+                                            key: const Key(
+                                              'note-markdown-preview',
+                                            ),
+                                            markdown: _body.text,
+                                            textAlign: widget
+                                                .appearance
+                                                .settings
+                                                .alignment
+                                                .textAlign,
+                                            onToggleTaskLine:
+                                                _toggleMarkdownTaskLine,
+                                          ),
+                                        ],
+                                      ),
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                  if (!_isPreviewMode) _buildAccessoryBar(theme),
-                  _buildStatsBar(theme),
-                ],
+                    if (!_isPreviewMode) _buildAccessoryBar(theme),
+                    _buildStatsBar(theme),
+                  ],
+                ),
               ),
             ),
           ),

@@ -23,6 +23,14 @@ class _RecycleBinPanelState extends State<RecycleBinPanel> {
   bool _loading = true;
   String? _error;
   Timer? _refreshTimer;
+  Timer? _searchTimer;
+
+  void _say(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
 
   @override
   void initState() {
@@ -152,6 +160,7 @@ class _RecycleBinPanelState extends State<RecycleBinPanel> {
     try {
       await store.deletePhotoForever(photo.id);
       await _load();
+      _say('Photo deleted forever.');
     } catch (_) {
       if (mounted) setState(() => _error = 'Could not delete this photo.');
     }
@@ -168,6 +177,7 @@ class _RecycleBinPanelState extends State<RecycleBinPanel> {
     try {
       await _store!.deleteForever(item.id);
       await _load();
+      _say('Note deleted forever.');
     } catch (_) {
       if (mounted) {
         setState(() => _error = 'Could not delete this note. Try again.');
@@ -187,6 +197,7 @@ class _RecycleBinPanelState extends State<RecycleBinPanel> {
       await _store!.emptyBin();
       unawaited(PactAchievements.instance.unlock(PactAchievement.emptiedBin));
       await _load();
+      _say('Recycle Bin emptied.');
     } catch (_) {
       if (mounted) {
         setState(() => _error = 'Could not empty the Recycle Bin. Try again.');
@@ -198,17 +209,14 @@ class _RecycleBinPanelState extends State<RecycleBinPanel> {
     try {
       final count = await _store!.restoreAllFromBin();
       await _load();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              count == 1
-                  ? 'Restored 1 item. It will sync as a new item.'
-                  : 'Restored $count items. They will sync as new items.',
-            ),
-          ),
-        );
-      }
+      final restored = count == 1
+          ? 'Restored 1 item. It will sync as a new item.'
+          : 'Restored $count items. They will sync as new items.';
+      _say(
+        _items.isEmpty && _photos.isEmpty
+            ? restored
+            : '$restored Items from locked private folders stay here. Unlock the folder, then restore them.',
+      );
     } catch (_) {
       if (mounted) {
         setState(() => _error = 'Could not restore everything. Try again.');
@@ -216,9 +224,15 @@ class _RecycleBinPanelState extends State<RecycleBinPanel> {
     }
   }
 
+  static String _binLabel(BinnedItem item) {
+    final first = item.body.trim().split('\n').first.trim();
+    return first.length > 40 ? '${first.substring(0, 40)}…' : first;
+  }
+
   @override
   void dispose() {
     _refreshTimer?.cancel();
+    _searchTimer?.cancel();
     _search.dispose();
     super.dispose();
   }
@@ -270,7 +284,14 @@ class _RecycleBinPanelState extends State<RecycleBinPanel> {
             TextField(
               key: const Key('bin-search'),
               controller: _search,
-              onChanged: (_) => unawaited(_load()),
+              onChanged: (_) {
+                setState(() {});
+                _searchTimer?.cancel();
+                _searchTimer = Timer(
+                  const Duration(milliseconds: 200),
+                  () => unawaited(_load()),
+                );
+              },
               decoration: InputDecoration(
                 prefixIcon: const Icon(Icons.search),
                 hintText: 'Search this Recycle Bin',
@@ -280,7 +301,9 @@ class _RecycleBinPanelState extends State<RecycleBinPanel> {
                         tooltip: 'Clear search',
                         icon: const Icon(Icons.close),
                         onPressed: () {
+                          _searchTimer?.cancel();
                           _search.clear();
+                          setState(() {});
                           unawaited(_load());
                         },
                       ),
@@ -408,10 +431,15 @@ class _RecycleBinPanelState extends State<RecycleBinPanel> {
                                 Wrap(
                                   spacing: 8,
                                   children: [
-                                    TextButton.icon(
-                                      onPressed: () => _restore(item),
-                                      icon: const Icon(Icons.restore),
-                                      label: const Text('Restore'),
+                                    Semantics(
+                                      label: 'Restore note: ${_binLabel(item)}',
+                                      excludeSemantics: true,
+                                      button: true,
+                                      child: TextButton.icon(
+                                        onPressed: () => _restore(item),
+                                        icon: const Icon(Icons.restore),
+                                        label: const Text('Restore'),
+                                      ),
                                     ),
                                     TextButton.icon(
                                       onPressed: () => _deleteForever(item),
