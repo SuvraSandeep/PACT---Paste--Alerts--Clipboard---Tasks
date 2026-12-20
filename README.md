@@ -2,6 +2,8 @@
 
 PACT is a local-first Android and Windows app for notes and photos. It stores your archive on your device and can sync with another approved PACT device over reachable Wi-Fi or a hotspot. [PACT Web](https://pact-web-preview.suvra-stg.workers.dev) is a separate browser preview with an explicit approval flow.
 
+**For judges:** Start with the [product roadmap](docs/ROADMAP.md) for the vision and next milestones, then check [current evidence and limitations](docs/STATUS.md) before trying the [v16.3 release](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v16.3.0-preview.1). Planned features are clearly separated from this experimental build.
+
 ## Download the experimental v16.3 preview
 
 Get the [v16.3.0 public prerelease](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v16.3.0-preview.1):
@@ -20,7 +22,7 @@ Use disposable content for testing. Real device acceptance for camera/OCR, photo
 - An optional PACT Web browser preview with owner-approved access scope.
 - Light, dark and additional themes; first-run guide and Help.
 
-The older To-Do navigation was removed in v16.3; existing stored task data was not migrated into notes. The Windows ZIP is not code signed. See [release details](ops/release/V16_3_PREVIEW.md), [known status](docs/STATUS.md), [architecture](docs/ARCHITECTURE.md), [testing](docs/TESTING.md), and [security policy](SECURITY.md). PACT is all rights reserved; source is visible for competition review, with no open-source reuse license.
+The older To-Do navigation was removed in v16.3; existing stored task data was not migrated into notes. The Windows ZIP is not code signed. See [roadmap](docs/ROADMAP.md), [release details](ops/release/V16_3_PREVIEW.md), [known status](docs/STATUS.md), [architecture](docs/ARCHITECTURE.md), [testing](docs/TESTING.md), and [security policy](SECURITY.md). PACT is all rights reserved; source is visible for competition review, with no open-source reuse license.
 
 ## Build from source
 
