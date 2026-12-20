@@ -1,27 +1,28 @@
 # Releases and installation
 
-> **v16.3.0 experimental preview (20 December 2026):** [Public downloads](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v16.3.0-preview.1) include an original-key-signed Android APK and an unsigned Windows ZIP. See [v16.3 release notes](../ops/release/V16_3_PREVIEW.md). Physical device and Store certification checks remain open. Older instructions below refer to earlier releases.
-
-The newest candidate is **v16.2.0-preview.1**, an **experimental Android prerelease** with physical camera/update acceptance pending. The prior [v16.0.1 preview](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v16.0.1-preview.1) remains archived with its unsigned Windows ZIP. [Older releases](RELEASE_HISTORY.md) are retained as archives.
+The current public build is [PACT v16.3.0-preview.1](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v16.3.0-preview.1), an experimental Android and Windows preview. [Older releases](RELEASE_HISTORY.md) remain available as archives. Check the [current status](STATUS.md) before testing.
 
 ## Android
 
-Download `PACT-Android-v16.2.0-preview.1-signed.apk`. Its package ID is `io.github.suvrasandeep.pact`, versionCode 41, and it uses the established direct-install signing certificate. Install it **over** an existing signed PACT installation to preserve data. If Android reports a conflict, stop and report the exact error. Do not uninstall or clear app storage. A debug APK uses a different certificate and is not an update. In Notes or Photos, tap **Scan document** for cropping/cleanup and editable Latin OCR, or **Take photo** for a normal image. Test with disposable material; review extracted text before saving.
+Download `PACT-Android-v16.3.0-preview.1-signed.apk` and `SHA256SUMS.txt`. The APK has package `io.github.suvrasandeep.pact`, versionCode `42`, versionName `16.3.0`, and PACT's established direct-install signing certificate. Install **over** an existing signed PACT app. If installation reports a conflict, stop and report the exact message; do not uninstall or clear app data when it contains notes you need.
+
+Test with disposable material. In Notes or Photos, use **Take photo**, open the saved photo, then try **Scan for text** and **Enhance**. Review any extracted text before saving. The owner's physical OCR check currently reports “Text detection is unavailable”; this remains open. The earlier top-level Play-services document scanner was removed from the v16.3 flow.
 
 ## Windows
 
-No v16.2 Windows asset is offered. The older [v16.0.1 ZIP](https://github.com/SuvraSandeep/PACT---Paste--Alerts--Clipboard---Tasks/releases/tag/v16.0.1-preview.1) is **unsigned** and may be blocked by Smart App Control or company policy. The v16.2 Store-identity MSIX compiles locally but remains unsigned; Microsoft Store submission and certification are pending. A self-signed local EXE would not provide trusted Smart App Control distribution. Do not change security settings solely for this preview.
+Download `PACT-Windows-v16.3.0-preview.1-unsigned.zip` and extract **all** files before opening `pact.exe`. The ZIP is **unsigned**. Windows Smart App Control or company policy may block it; a batch launcher or local self-signature does not establish trust. The Store-certified MSIX has not been submitted and signed yet. Do not weaken device security for this preview.
 
 ## Browser
 
-[Open PACT Web](https://pact-web-preview.suvra-stg.workers.dev) in a modern browser, then follow the QR/code flow in the phone app's Devices screen. Compare all 12 safety-code digits before approving. The Worker is deployed, but this exact phone/browser session and the access tiers have not passed physical acceptance. Use only fake data while testing.
+[PACT Web](https://pact-web-preview.suvra-stg.workers.dev) is a separate optional internet preview. Open it in a modern browser and follow the PACT device's QR/code flow. Compare the full safety code and review the requested access before approval. Physical pairing, scope, reconnect and revoke acceptance remain pending; use fake data.
 
-## Verify the downloads
+## Verify downloads
 
-The release includes `SHA256SUMS.txt`. Expected SHA-256 values:
+The release contains `SHA256SUMS.txt`. The published SHA-256 values are:
 
 | Asset | SHA-256 |
 | --- | --- |
-| Android APK | `6f35063f5c6af7d94d0d1381fe9979cfac032ee0edc4ba3c02a46e337dcf5537` |
+| Signed Android APK | `e78ab853f10a67b898592c17494279bc548a0fa58422e5509a4a672771836b64` |
+| Unsigned Windows ZIP | `229c05bf7ca32fab58d2cd4c0d43f8f90d43e9c75e4bd2ac0b35572dc59cd4dd` |
 
-On Windows, run `Get-FileHash -Algorithm SHA256 -LiteralPath '.\PACT-Android-v16.2.0-preview.1-signed.apk'` and compare the output. Public source tag and release asset represent the same v16.2 app candidate. Android signing material is excluded from source. See [testing](TESTING.md) and [status](STATUS.md).
+On Windows, `Get-FileHash -Algorithm SHA256 -LiteralPath '<downloaded file>'` prints a value to compare with the table. [Testing](TESTING.md) · [Status](STATUS.md) · [Roadmap](ROADMAP.md).
