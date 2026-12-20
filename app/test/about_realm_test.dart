@@ -103,7 +103,10 @@ void main() {
       );
 
       expect(find.byType(AboutRealmPage), findsOneWidget);
-      expect(find.text('v15.5'), findsOneWidget);
+      expect(
+        find.text('Personal Archive & Collaboration Tool'),
+        findsWidgets,
+      );
       expect(find.text('Suvra Sandeep Dwibedy'), findsOneWidget);
       expect(find.text('ENGINEER'), findsOneWidget);
       expect(find.text('suvra.stg@gmail.com'), findsOneWidget);

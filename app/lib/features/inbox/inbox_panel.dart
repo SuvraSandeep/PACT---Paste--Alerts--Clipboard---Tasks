@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:file_picker/file_picker.dart';
@@ -163,6 +164,9 @@ class InboxPanel extends StatefulWidget {
 }
 
 class _InboxPanelState extends State<InboxPanel> {
+  bool get _canCaptureImage =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+
   final _search = TextEditingController();
   final _peerSearch = TextEditingController();
   ItemStore? _repository;
@@ -719,8 +723,8 @@ class _InboxPanelState extends State<InboxPanel> {
     }
   }
 
-  Future<void> _captureImage() async {
-    if (_capturing || !Platform.isAndroid) return;
+  Future<void> _captureImage({String? mode}) async {
+    if (_capturing || !_canCaptureImage) return;
     if (_isCurrentFolderLocked) {
       final target = _activeFolderRecord;
       if (target != null) await _unlockFolderInteractive(target);
@@ -728,30 +732,32 @@ class _InboxPanelState extends State<InboxPanel> {
     }
     final repository = _repository;
     if (repository is! LocalItemRepository) return;
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.camera_alt_outlined),
-              title: const Text('Take photo'),
-              subtitle: const Text('Keep the original camera image'),
-              onTap: () => Navigator.pop(context, 'photo'),
+    final choice =
+        mode ??
+        await showModalBottomSheet<String>(
+          context: context,
+          builder: (context) => SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.camera_alt_outlined),
+                  title: const Text('Take photo'),
+                  subtitle: const Text('Keep the original camera image'),
+                  onTap: () => Navigator.pop(context, 'photo'),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.document_scanner_outlined),
+                  title: const Text('Scan a document'),
+                  subtitle: const Text(
+                    'Detect edges, crop and improve readability',
+                  ),
+                  onTap: () => Navigator.pop(context, 'scan'),
+                ),
+              ],
             ),
-            ListTile(
-              leading: const Icon(Icons.document_scanner_outlined),
-              title: const Text('Scan a document'),
-              subtitle: const Text(
-                'Detect edges, crop and improve readability',
-              ),
-              onTap: () => Navigator.pop(context, 'scan'),
-            ),
-          ],
-        ),
-      ),
-    );
+          ),
+        );
     if (choice == null || !mounted) return;
     setState(() => _capturing = true);
     var photoSaved = false;
@@ -2804,6 +2810,41 @@ class _InboxPanelState extends State<InboxPanel> {
               children: [
                 if (widget.todoMode && _shellManaged)
                   _buildFolderTopicHierarchyBar(theme),
+                if (_shellManaged && !widget.todoMode) ...[
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      if (_canCaptureImage) ...[
+                        FilledButton.icon(
+                          key: const Key('scan-document'),
+                          onPressed: _repository == null || _capturing
+                              ? null
+                              : () => _captureImage(mode: 'scan'),
+                          icon: const Icon(Icons.document_scanner_outlined),
+                          label: Text(
+                            _capturing ? 'Scanning…' : 'Scan document',
+                          ),
+                        ),
+                        OutlinedButton.icon(
+                          key: const Key('take-photo'),
+                          onPressed: _repository == null || _capturing
+                              ? null
+                              : () => _captureImage(mode: 'photo'),
+                          icon: const Icon(Icons.camera_alt_outlined),
+                          label: const Text('Take photo'),
+                        ),
+                      ],
+                      TextButton.icon(
+                        key: const Key('open-files-shell'),
+                        onPressed: _repository == null ? null : _openFiles,
+                        icon: const Icon(Icons.file_open_outlined),
+                        label: const Text('Open files'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                ],
                 if (!_shellManaged) ...[
                   _deviceTabs(),
                   const SizedBox(height: 16),
@@ -2968,7 +3009,7 @@ class _InboxPanelState extends State<InboxPanel> {
                         avatar: const Icon(Icons.file_open_outlined, size: 17),
                         label: const Text('Open files'),
                       ),
-                      if (Platform.isAndroid && !widget.todoMode)
+                      if (_canCaptureImage && !widget.todoMode)
                         ActionChip(
                           key: const Key('capture-image'),
                           onPressed: _repository == null || _capturing

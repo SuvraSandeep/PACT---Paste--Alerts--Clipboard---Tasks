@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 16.0.1+39
+version: 16.2.0+41
 
 environment:
   sdk: ^3.14.0
@@ -107,7 +107,7 @@ msix_config:
   publisher_display_name: Suvra Sandeep Dwibedy
   identity_name: SuvraSandeepDwibedy.PACTPersonalArchiveCollaborati
   publisher: CN=DE02DEE3-4EB5-43C2-A250-B9F5E4C27A90
-  msix_version: 16.0.1.0
+  msix_version: 16.2.0.0
   logo_path: windows/runner/resources/app_icon.png
   store: true
   sign_msix: false

@@ -198,7 +198,7 @@ class SettingsPanel extends StatelessWidget {
                 leading: const Icon(Icons.terminal_rounded),
                 title: const Text('About PACT · Enter the Realm'),
                 subtitle: const Text(
-                  'v10.0.0+24 · Creator dossier, major versions (v0–v10) & offline arcade',
+                  'Personal Archive & Collaboration Tool · Creator, version history & offline arcade',
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => Navigator.push<void>(
