@@ -42,12 +42,49 @@ const el = {
   composeHint: document.getElementById('compose-hint'),
   composeStatus: document.getElementById('compose-status'),
   composeFolder: document.getElementById('compose-folder'),
+  composeTitle: document.getElementById('compose-title'),
   composeBody: document.getElementById('compose-body'),
   composeSubmit: document.getElementById('compose-submit'),
+  composeSubmitLabel: document.getElementById('compose-submit-label'),
   composeCancel: document.getElementById('compose-cancel'),
+  composeError: document.getElementById('compose-error'),
+  composeMeta: document.getElementById('compose-meta'),
+  composeMode: document.getElementById('compose-mode'),
+  folderOptions: document.getElementById('folder-options'),
+  editor: document.getElementById('editor'),
+  editorCopy: document.getElementById('editor-copy'),
   notesStatus: document.getElementById('notes-status'),
   emptyNotes: document.getElementById('empty-notes'),
   notesList: document.getElementById('notes-list'),
+  notesView: document.getElementById('notes-view'),
+  sectionLabel: document.getElementById('section-label'),
+  sectionLabelText: document.getElementById('section-label-text'),
+  accessBanner: document.getElementById('access-banner'),
+  viewTitle: document.getElementById('view-title'),
+  viewCount: document.getElementById('view-count'),
+  viewToggle: document.getElementById('view-toggle'),
+  viewToggleIco: document.getElementById('view-toggle-ico'),
+  liveChip: document.getElementById('live-chip'),
+  liveChipText: document.getElementById('live-chip-text'),
+  searchMobile: document.getElementById('search-input-mobile'),
+  menuBtn: document.getElementById('menu-btn'),
+  sidebarClose: document.getElementById('sidebar-close'),
+  scrim: document.getElementById('scrim'),
+  newNoteBtn: document.getElementById('new-note-btn'),
+  pasteNoteBtn: document.getElementById('paste-note-btn'),
+  fabNew: document.getElementById('fab-new'),
+  notesGroup: document.getElementById('notes-group'),
+  folderList: document.getElementById('folder-list'),
+  navAll: document.getElementById('nav-all'),
+  navPinned: document.getElementById('nav-pinned'),
+  navCode: document.getElementById('nav-code'),
+  navTodo: document.getElementById('nav-todo'),
+  navClipboard: document.getElementById('nav-clipboard'),
+  countAll: document.getElementById('count-all'),
+  countPinned: document.getElementById('count-pinned'),
+  countCode: document.getElementById('count-code'),
+  countTodo: document.getElementById('count-todo'),
+  clipboardPaste: document.getElementById('clipboard-paste'),
 };
 
 let session = null;
@@ -64,6 +101,14 @@ let wsBackoffMs = 2000;
 let wsPingTimer = null;
 let editingNoteId = null;
 let lastSentClipboard = '';
+// What the workspace shows, like the app's sidebar selection.
+let view = { kind: 'all', folder: null, topic: null };
+let gridMode = false;
+let searchQuery = '';
+let editorMode = null; // 'new' | 'edit' | 'view' while the editor is open
+let editorStart = { title: '', body: '', folder: '' };
+let clipboardAckTimer = null;
+let toastTimer = null;
 const resumedSessionKey = 'pact-web-active-session-v1';
 
 function forgetSavedSession() {
@@ -164,6 +209,8 @@ async function sha256B64(bytes) {
 function setPill(label, tone = '') {
   el.connPill.textContent = label;
   el.connPill.className = `pill ${tone}`.trim();
+  el.liveChipText.textContent = label;
+  el.liveChip.className = `live-chip ${tone === 'ok' ? '' : 'warn'}`.trim();
 }
 
 function setStatus(label, detail = '', tone = '') {
@@ -172,12 +219,21 @@ function setStatus(label, detail = '', tone = '') {
   el.message.textContent = detail;
 }
 
+function showToast(text) {
+  el.composeStatus.textContent = text;
+  el.composeStatus.hidden = !text;
+  if (toastTimer) clearTimeout(toastTimer);
+  toastTimer = text ? setTimeout(() => { el.composeStatus.hidden = true; }, 6000) : null;
+}
+
 function resetComposeForm() {
   editingNoteId = null;
-  el.composeHeading.textContent = 'Write back to PACT';
+  editorMode = null;
+  el.editor.hidden = true;
+  el.composeTitle.value = '';
   el.composeBody.value = '';
-  el.composeSubmit.textContent = session?.grant?.accessMode === 'admin' ? 'Save on Device' : 'Send for Review & Save';
-  el.composeCancel.hidden = true;
+  el.composeFolder.value = '';
+  el.composeError.hidden = true;
 }
 
 function resetNotesUi() {
@@ -186,15 +242,21 @@ function resetNotesUi() {
   el.headerDisconnect.hidden = true;
   el.clipboardBox.hidden = true;
   el.composeBox.hidden = true;
-  el.composeStatus.hidden = true;
-  el.composeStatus.textContent = '';
+  el.fabNew.hidden = true;
+  showToast('');
   el.clipboardInput.value = '';
   el.notesList.replaceChildren();
+  el.folderList.replaceChildren();
   el.emptyNotes.hidden = true;
   el.notesStatus.hidden = true;
   el.notesStatus.textContent = '';
   el.searchInput.value = '';
+  el.searchMobile.value = '';
+  searchQuery = '';
+  view = { kind: 'all', folder: null, topic: null };
   lastSentClipboard = '';
+  if (clipboardAckTimer) { clearTimeout(clipboardAckTimer); clipboardAckTimer = null; }
+  setDrawer(false);
   resetComposeForm();
 }
 
@@ -384,38 +446,405 @@ function canComposeInBrowser() {
   return grant.accessMode === 'review_write' || grant.accessMode === 'admin';
 }
 
+function isClipboardOnly() {
+  return session?.grant?.scopeKind === 'clipboard_only';
+}
+
+// ---------- Note helpers, matching the app (note_title.dart, inbox_panel.dart) ----------
+
+const autoTitleMaxLength = 40;
+const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const listPrefix = /^\s*(?:#{1,6}\s+|>\s*|[-*+•]\s+|\d+[.)]\s+|\[[ xX]?\]\s*)+/;
+const edgePunctuation = /^[\s:;,.\-–—]+|[\s:;,\-–—]+$/g;
+const todoLine = /^(\s*(?:[-*]\s+)?)\[([ xX])\](?:\s+(.*))?$/;
+const maxNoteChars = 60000;
+
+/** The first written line of a note, cleaned up to read as a name. */
+function titleFromText(body) {
+  for (const raw of String(body || '').split('\n')) {
+    const line = raw.trim();
+    if (!line || line.startsWith('```')) continue;
+    const text = line
+      .replace(listPrefix, '')
+      .replace(/[*_`]/g, '')
+      .replace(/\s+/g, ' ')
+      .replace(edgePunctuation, '');
+    if (!/[\p{L}\p{N}]/u.test(text)) continue;
+    if (text.length <= autoTitleMaxLength) return text;
+    const cut = text.slice(0, autoTitleMaxLength);
+    const space = cut.lastIndexOf(' ');
+    return (space >= 12 ? cut.slice(0, space) : cut).replace(edgePunctuation, '');
+  }
+  return '';
+}
+
+/** The name PACT gives a note saved without one. */
+function defaultNoteTitle(body, now = new Date()) {
+  const fromText = titleFromText(body);
+  return fromText || `Note ${now.getDate()} ${months[now.getMonth()]} ${now.getFullYear()}`;
+}
+
+function isTodoBody(body) {
+  return String(body || '').split('\n').some((line) => todoLine.test(line.trimStart()));
+}
+
+function parseTodoLines(body) {
+  return String(body || '').split('\n').map((raw) => {
+    const match = todoLine.exec(raw.trimStart());
+    return match
+      ? { done: match[2].toLowerCase() === 'x', text: (match[3] || '').trimEnd() }
+      : { done: false, text: raw.trimEnd() };
+  });
+}
+
+function serializeTodoLines(entries) {
+  return entries
+    .filter((entry) => entry.text.trim())
+    .map((entry) => `${entry.done ? '[x]' : '[ ]'} ${entry.text.trim()}`)
+    .join('\n');
+}
+
+function noteType(note) {
+  const body = String(note.body || '');
+  if (isTodoBody(body)) return 'todo';
+  if (body.includes('```') || body.includes('=>') || body.includes('final ') ||
+      body.includes('class ') || body.includes('function ') || body.includes('import ') ||
+      (body.includes('{') && body.includes('}'))) {
+    return 'code';
+  }
+  return 'note';
+}
+
+function noteTitle(note) {
+  const names = Array.isArray(note.topicNames)
+    ? note.topicNames.map((name) => String(name).trim()).filter(Boolean)
+    : [];
+  return names.join(' · ');
+}
+
+/** The body without the name line, so the name shows once. */
+function noteRest(note, title) {
+  const body = String(note.body || '');
+  if (!title) return body;
+  if (body.trim() === title.trim()) return '';
+  const lines = body.split('\n');
+  return lines[0].trim() === title || titleFromText(lines[0]) === title
+    ? lines.slice(1).join('\n').trim()
+    : body;
+}
+
+function folderOf(note) {
+  return String(note.folderName || '').trim() || 'Inbox';
+}
+
+function plural(count, word) {
+  return `${count} ${word}${count === 1 ? '' : 's'}`;
+}
+
+function lineCount(text) {
+  return String(text || '').split('\n').length;
+}
+
+function icon(name, extra = '') {
+  const span = document.createElement('span');
+  span.className = `ico i-${name}${extra ? ` ${extra}` : ''}`;
+  span.setAttribute('aria-hidden', 'true');
+  return span;
+}
+
+function textNode(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  node.textContent = text;
+  return node;
+}
+
+function sortedNotes() {
+  return [...(session?.notes?.values() || [])].sort((a, b) => {
+    if (Boolean(a.isPinned) !== Boolean(b.isPinned)) return a.isPinned ? -1 : 1;
+    return (b.updatedAtMs || 0) - (a.updatedAtMs || 0);
+  });
+}
+
+function viewTitleText() {
+  switch (view.kind) {
+    case 'pinned': return 'Pinned notes';
+    case 'code': return '#code notes';
+    case 'todo': return 'To-Do';
+    case 'clipboard': return 'Clipboard';
+    case 'folder': return view.topic ? `#${view.topic}` : view.folder;
+    default: return 'All notes';
+  }
+}
+
+function notesInView(all) {
+  let list;
+  switch (view.kind) {
+    case 'pinned': list = all.filter((n) => n.isPinned); break;
+    case 'code': list = all.filter((n) => noteType(n) === 'code'); break;
+    case 'todo': list = all.filter((n) => noteType(n) === 'todo'); break;
+    case 'folder':
+      list = all.filter((n) => folderOf(n) === view.folder &&
+        (!view.topic || (n.topicNames || []).includes(view.topic)));
+      break;
+    default: list = all.filter((n) => noteType(n) !== 'todo');
+  }
+  const query = searchQuery.trim().toLowerCase();
+  if (!query) return list;
+  return list.filter((n) =>
+    `${noteTitle(n)} ${n.body || ''} ${folderOf(n)}`.toLowerCase().includes(query));
+}
+
+function setView(next) {
+  view = { kind: next.kind, folder: next.folder || null, topic: next.topic || null };
+  setDrawer(false);
+  renderNotes();
+  el.notesList.scrollIntoView?.({ block: 'nearest' });
+}
+
+function setDrawer(open) {
+  el.notesPanel.className = open ? 'shell drawer-open' : 'shell';
+  el.scrim.hidden = !open;
+  if (open) el.sidebarClose.focus?.();
+}
+
+// ---------- Access level: what this browser may do ----------
+
 function updateAccessChrome() {
   if (!session || session.stage !== 'approved') return;
   const grant = session.grant;
   const mode = currentAccessMode();
   const clipAllowed = currentAllowsClipboard();
   const writable = canComposeInBrowser();
+  const clipOnly = isClipboardOnly();
 
   if (mode === 'admin') {
     el.accessBadge.textContent = 'Admin';
     el.accessBadge.className = 'badge admin';
     setPill('Connected · Admin', 'ok');
+    el.accessBanner.className = 'access-banner admin';
+    el.accessBanner.textContent = 'Admin access: new notes and edits save straight to your device.';
   } else if (mode === 'review_write') {
     el.accessBadge.textContent = 'Review & Save';
     el.accessBadge.className = 'badge write';
     setPill('Connected · Review & Save', 'ok');
+    el.accessBanner.className = 'access-banner review';
+    el.accessBanner.textContent = 'Review & Save access: you can write and edit notes here. Your device asks you to approve each change before it is saved.';
   } else {
     el.accessBadge.textContent = 'Read-only';
     el.accessBadge.className = 'badge muted';
     setPill('Connected · Read-only', 'ok');
+    el.accessBanner.className = 'access-banner';
+    el.accessBanner.textContent = clipOnly
+      ? 'Clipboard-only access: no notes are shared with this browser.'
+      : `Read-only access: you can read${grant?.allowCopy ? ' and copy' : ''} these notes. To write or edit, connect again and choose Review & Save or Admin on your device.`;
   }
+  if (clipOnly && view.kind !== 'clipboard') view = { kind: 'clipboard', folder: null, topic: null };
+  if (!clipAllowed && view.kind === 'clipboard') view = { kind: 'all', folder: null, topic: null };
 
-  el.clipboardBox.hidden = !clipAllowed;
   el.composeBox.hidden = !writable;
-  if (writable && !editingNoteId) {
-    el.composeSubmit.textContent = mode === 'admin' ? 'Save on Device' : 'Send for Review & Save';
-    el.composeHint.textContent = mode === 'admin'
-      ? 'Notes and edits save directly onto your paired PACT device.'
-      : 'Your PACT phone/PC will pop up a Review & Save prompt before saving.';
-  }
+  el.notesGroup.hidden = clipOnly;
+  el.navClipboard.hidden = !clipAllowed;
   if (grant) {
     el.scopeBadge.textContent = grant.scopeLabel || 'Synced notes';
-    el.copyPolicyBadge.textContent = grant.allowCopy ? 'Copy allowed' : 'Copy blocked by phone';
+    el.copyPolicyBadge.textContent = grant.allowCopy ? 'Copy allowed' : 'Copy blocked';
+  }
+}
+
+function renderSidebar(all) {
+  const nonTodo = all.filter((n) => noteType(n) !== 'todo');
+  el.countAll.textContent = String(nonTodo.length);
+  el.countPinned.textContent = String(all.filter((n) => n.isPinned).length);
+  el.countCode.textContent = String(all.filter((n) => noteType(n) === 'code').length);
+  el.countTodo.textContent = String(all.filter((n) => noteType(n) === 'todo').length);
+  const rows = [
+    [el.navAll, 'all'], [el.navPinned, 'pinned'], [el.navCode, 'code'],
+    [el.navTodo, 'todo'], [el.navClipboard, 'clipboard'],
+  ];
+  for (const [row, kind] of rows) {
+    const selected = view.kind === kind;
+    row.className = `nav-row${selected ? ' selected' : ''}`;
+    row.setAttribute('aria-current', selected ? 'page' : 'false');
+  }
+
+  const folders = new Map();
+  for (const note of all) {
+    const name = folderOf(note);
+    const entry = folders.get(name) || { count: 0, topics: new Map() };
+    entry.count += 1;
+    for (const topic of note.topicNames || []) {
+      entry.topics.set(topic, (entry.topics.get(topic) || 0) + 1);
+    }
+    folders.set(name, entry);
+  }
+  const names = [...folders.keys()].sort((a, b) =>
+    a === 'Inbox' ? -1 : b === 'Inbox' ? 1 : a.localeCompare(b));
+  el.folderList.replaceChildren();
+  el.folderOptions.replaceChildren();
+  for (const name of names) {
+    const entry = folders.get(name);
+    const selected = view.kind === 'folder' && view.folder === name && !view.topic;
+    const row = document.createElement('button');
+    row.type = 'button';
+    row.className = `nav-row${selected ? ' selected' : ''}`;
+    row.setAttribute('aria-current', selected ? 'page' : 'false');
+    row.appendChild(icon(name === 'Inbox' ? 'folder-in' : 'folder'));
+    row.appendChild(textNode('span', 'nav-label', name));
+    row.appendChild(textNode('span', 'nav-count', String(entry.count)));
+    row.addEventListener('click', () => setView({ kind: 'folder', folder: name }));
+    el.folderList.appendChild(row);
+    const option = document.createElement('option');
+    option.value = name;
+    el.folderOptions.appendChild(option);
+    if (view.kind === 'folder' && view.folder === name) {
+      for (const [topic, count] of [...entry.topics].sort((a, b) => a[0].localeCompare(b[0]))) {
+        const on = view.topic === topic;
+        const sub = document.createElement('button');
+        sub.type = 'button';
+        sub.className = `nav-row sub${on ? ' selected' : ''}`;
+        sub.setAttribute('aria-current', on ? 'page' : 'false');
+        sub.appendChild(icon('tag'));
+        sub.appendChild(textNode('span', 'nav-label', topic));
+        sub.appendChild(textNode('span', 'nav-count', String(count)));
+        sub.addEventListener('click', () => setView({ kind: 'folder', folder: name, topic }));
+        el.folderList.appendChild(sub);
+      }
+    }
+  }
+  if (view.kind === 'folder' && !folders.has(view.folder)) view = { kind: 'all', folder: null, topic: null };
+}
+
+function buildCardContent(note, type, title, writable) {
+  const box = document.createElement('div');
+  if (title) box.appendChild(textNode('h3', 'card-title', title));
+  if (type === 'todo') {
+    const items = parseTodoLines(note.body).filter((entry) => entry.text.trim());
+    const canToggle = writable && currentAccessMode() === 'admin';
+    items.slice(0, 5).forEach((entry, index) => {
+      const row = document.createElement(canToggle ? 'button' : 'div');
+      row.className = `todo-row${entry.done ? ' done' : ''}`;
+      if (canToggle) {
+        row.type = 'button';
+        row.setAttribute('aria-pressed', entry.done ? 'true' : 'false');
+        row.setAttribute('aria-label', `${entry.done ? 'Mark not done' : 'Mark done'}: ${entry.text}`);
+        row.addEventListener('click', (event) => {
+          event?.stopPropagation?.();
+          toggleTodo(note, index).catch(() => {});
+        });
+      }
+      row.appendChild(icon(entry.done ? 'boxed' : 'box'));
+      row.appendChild(textNode('span', 'todo-text', entry.text || 'Untitled task'));
+      box.appendChild(row);
+    });
+    if (items.length) {
+      box.appendChild(textNode('p', 'todo-progress',
+        `${items.filter((entry) => entry.done).length} of ${items.length} complete`));
+    }
+    return box;
+  }
+  const rest = noteRest(note, title);
+  if (type === 'code') {
+    const pre = document.createElement('div');
+    pre.className = 'code-box-preview';
+    rest.split('\n').slice(0, 4).forEach((line, index) => {
+      const row = document.createElement('div');
+      row.className = 'code-line';
+      row.appendChild(textNode('span', 'ln', String(index + 1)));
+      row.appendChild(textNode('span', '', line));
+      pre.appendChild(row);
+    });
+    box.appendChild(pre);
+    return box;
+  }
+  if (rest) box.appendChild(textNode('p', title ? 'card-text' : 'card-text big', rest));
+  return box;
+}
+
+function buildNoteCard(note, writable, allowCopy) {
+  const type = noteType(note);
+  const title = noteTitle(note);
+  const card = document.createElement('article');
+  card.className = `note-card ${type}${note.isPinned ? ' pinned' : ''}`;
+  card.setAttribute('role', 'listitem');
+  card.setAttribute('tabindex', '0');
+  card.setAttribute('aria-label', `${title || titleFromText(note.body) || 'Note'}. ${writable ? 'Open to edit' : 'Open to read'}.`);
+  card.addEventListener('click', () => openEditor(note));
+  card.addEventListener('keydown', (event) => {
+    if (event?.key === 'Enter' || event?.key === ' ') {
+      event.preventDefault?.();
+      openEditor(note);
+    }
+  });
+
+  card.appendChild(textNode('span', 'blade', ''));
+  const main = document.createElement('div');
+  main.className = 'card-main';
+  const top = document.createElement('div');
+  top.className = 'card-top';
+  top.appendChild(textNode('span', 'type-badge', type === 'code' ? '#code' : type === 'todo' ? '#todo' : 'NOTE'));
+  if (note.isPinned) {
+    const pin = icon('pin', 'small card-pin');
+    pin.setAttribute('aria-hidden', 'false');
+    pin.setAttribute('role', 'img');
+    pin.setAttribute('aria-label', 'Pinned');
+    top.appendChild(pin);
+  }
+  main.appendChild(top);
+  main.appendChild(buildCardContent(note, type, title, writable));
+
+  const folder = document.createElement('p');
+  folder.className = 'card-folder';
+  folder.appendChild(icon(folderOf(note) === 'Inbox' ? 'folder-in' : 'folder'));
+  folder.appendChild(textNode('span', '', folderOf(note)));
+  if (note.hasPhoto) {
+    folder.appendChild(icon('photo'));
+    folder.appendChild(textNode('span', '', 'Photos stay on the device'));
+  }
+  main.appendChild(folder);
+
+  const foot = document.createElement('div');
+  foot.className = 'card-foot';
+  const body = String(note.body || '');
+  foot.appendChild(textNode('span', 'card-stats',
+    `${plural(lineCount(body), 'line')} · ${plural(body.length, 'char')}${note.updatedAtMs ? ` · ${formatTime(note.updatedAtMs)}` : ''}`));
+  if (allowCopy) {
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'icon-btn';
+    copy.title = 'Copy note';
+    copy.setAttribute('aria-label', 'Copy note');
+    copy.appendChild(icon('copy'));
+    copy.addEventListener('click', (event) => {
+      event?.stopPropagation?.();
+      copyText(title && noteRest(note, title) ? `${title}\n\n${noteRest(note, title)}` : body, 'Note copied.');
+    });
+    foot.appendChild(copy);
+  }
+  const open = document.createElement('button');
+  open.type = 'button';
+  open.className = 'icon-btn';
+  open.title = writable ? 'Edit note' : 'Open note';
+  open.setAttribute('aria-label', writable ? 'Edit note' : 'Open note');
+  open.appendChild(icon(writable ? 'edit' : 'eye'));
+  open.addEventListener('click', (event) => {
+    event?.stopPropagation?.();
+    openEditor(note);
+  });
+  foot.appendChild(open);
+  main.appendChild(foot);
+  card.appendChild(main);
+  return card;
+}
+
+function emptyText(total) {
+  if (searchQuery.trim()) return 'No notes match this search.';
+  if (total === 0) return 'No text notes were shared with this browser.';
+  switch (view.kind) {
+    case 'pinned': return 'No pinned notes here.';
+    case 'code': return 'No #code notes here.';
+    case 'todo': return 'No to-do lists here.';
+    case 'folder': return 'No notes in this folder.';
+    default: return 'No notes yet.';
   }
 }
 
@@ -424,113 +853,190 @@ function renderNotes() {
   updateAccessChrome();
   const grant = session.grant;
   const writable = canComposeInBrowser();
-  const query = el.searchInput.value.trim().toLowerCase();
-  const sorted = [...session.notes.values()].sort((a, b) => {
-    if (Boolean(a.isPinned) !== Boolean(b.isPinned)) return a.isPinned ? -1 : 1;
-    return (b.updatedAtMs || 0) - (a.updatedAtMs || 0);
-  });
-  const visible = query
-    ? sorted.filter((n) =>
-        `${n.body || ''} ${n.folderName || ''} ${(n.topicNames || []).join(' ')}`
-          .toLowerCase()
-          .includes(query),
-      )
-    : sorted;
+  const all = sortedNotes();
+  renderSidebar(all);
 
-  el.sessionCount.textContent = `${visible.length} of ${sorted.length} notes`;
+  const clipView = view.kind === 'clipboard';
+  el.clipboardBox.hidden = !clipView;
+  el.notesView.hidden = clipView;
+  el.viewTitle.textContent = viewTitleText();
+  el.viewToggle.hidden = clipView;
+  el.fabNew.hidden = !writable || clipView;
+  el.fabNew.className = 'fab can-show';
+  el.notesList.className = gridMode ? 'notes-grid grid' : 'notes-grid';
+  el.viewToggleIco.className = `ico ${gridMode ? 'i-list' : 'i-grid'}`;
+  el.viewToggle.setAttribute('aria-label', gridMode ? 'Show list' : 'Show grid');
+  el.viewToggle.title = gridMode ? 'Show list' : 'Show grid';
+
+  const visible = clipView ? [] : notesInView(all);
+  el.viewCount.hidden = clipView;
+  el.viewCount.textContent = String(visible.length);
+  el.sessionCount.textContent = clipView ? '' : `Showing ${visible.length} of ${all.length} shared notes`;
   el.notesList.replaceChildren();
-  el.emptyNotes.hidden = grant?.scopeKind === 'clipboard_only' || visible.length > 0;
-  if (visible.length === 0 && grant?.scopeKind !== 'clipboard_only') {
-    el.emptyNotes.textContent = sorted.length === 0
-      ? 'No text notes were in the approved scope.'
-      : 'No synced notes match your filter.';
+  el.sectionLabel.hidden = clipView || !visible.some((n) => n.isPinned);
+  el.sectionLabelText.textContent = view.kind === 'pinned'
+    ? 'PINNED'
+    : view.kind === 'todo' ? 'PINNED & RECENT TO-DO' : 'PINNED & RECENT NOTES';
+  el.emptyNotes.hidden = clipView || visible.length > 0;
+  if (!el.emptyNotes.hidden) {
+    el.emptyNotes.replaceChildren();
+    el.emptyNotes.appendChild(icon(view.kind === 'todo' ? 'checklist' : 'inbox'));
+    el.emptyNotes.appendChild(textNode('p', '', emptyText(all.length)));
+    if (writable && !searchQuery.trim()) {
+      const add = document.createElement('button');
+      add.type = 'button';
+      add.className = 'btn primary';
+      add.appendChild(icon('add'));
+      add.appendChild(textNode('span', '', 'New Note'));
+      add.addEventListener('click', () => openEditor(null));
+      el.emptyNotes.appendChild(add);
+    }
   }
-
   for (const note of visible) {
-    const card = document.createElement('article');
-    card.className = `note-card${note.isPinned ? ' pinned' : ''}`;
-    card.setAttribute('role', 'listitem');
+    el.notesList.appendChild(buildNoteCard(note, writable, Boolean(grant?.allowCopy)));
+  }
+}
 
-    const top = document.createElement('div');
-    const meta = document.createElement('div');
-    meta.className = 'note-meta';
-    if (note.isPinned) {
-      const pin = document.createElement('span');
-      pin.className = 'tag pin';
-      pin.textContent = 'Pinned';
-      meta.appendChild(pin);
-    }
-    if (note.folderName) {
-      const folder = document.createElement('span');
-      folder.className = 'tag';
-      folder.textContent = note.folderName;
-      meta.appendChild(folder);
-    }
-    if (Array.isArray(note.topicNames)) {
-      for (const topic of note.topicNames.slice(0, 3)) {
-        const tag = document.createElement('span');
-        tag.className = 'tag';
-        tag.textContent = `#${topic}`;
-        meta.appendChild(tag);
-      }
-    }
-    if (note.hasPhoto) {
-      const photo = document.createElement('span');
-      photo.className = 'tag photo';
-      photo.textContent = 'Has attached photos';
-      meta.appendChild(photo);
-    }
-    if (meta.childElementCount > 0) top.appendChild(meta);
+// ---------- Note editor ----------
 
-    const body = document.createElement('p');
-    body.className = 'note-body';
-    body.textContent = note.body || '';
-    top.appendChild(body);
-    card.appendChild(top);
+function updateEditorMeta() {
+  const body = el.composeBody.value || '';
+  el.composeMeta.textContent = `${plural(lineCount(body), 'line')} · ${plural(body.length, 'char')}`;
+  if (editorMode === 'new' || (editorMode === 'edit' && !el.composeTitle.value.trim())) {
+    el.composeTitle.placeholder = body.trim()
+      ? `${defaultNoteTitle(body)} (automatic)`
+      : 'Title';
+  }
+}
 
-    const foot = document.createElement('div');
-    foot.className = 'note-foot';
-    const stamp = document.createElement('span');
-    stamp.textContent = note.updatedAtMs ? `Updated ${formatTime(note.updatedAtMs)}` : 'Synced';
-    foot.appendChild(stamp);
+function openEditor(note, { body = '', error = '' } = {}) {
+  if (!session || session.stage !== 'approved') return;
+  const writable = canComposeInBrowser();
+  if (!note && !writable) return;
+  const admin = currentAccessMode() === 'admin';
+  const allowCopy = Boolean(session.grant?.allowCopy);
+  editorMode = !note ? 'new' : writable ? 'edit' : 'view';
+  editingNoteId = note ? note.id : null;
+  const title = note ? noteTitle(note) : '';
+  const text = note ? (String(note.body || '').trim() === title.trim() && title ? '' : String(note.body || '')) : body;
+  const folder = note ? folderOf(note) : (view.kind === 'folder' ? view.folder : '');
 
-    const footActions = document.createElement('div');
-    footActions.className = 'subcard-actions';
-    if (writable) {
-      const editBtn = document.createElement('button');
-      editBtn.type = 'button';
-      editBtn.className = 'secondary small';
-      editBtn.textContent = 'Edit';
-      editBtn.addEventListener('click', () => {
-        editingNoteId = note.id;
-        el.composeHeading.textContent = 'Edit note';
-        el.composeFolder.value = note.folderName || '';
-        el.composeBody.value = note.body || '';
-        el.composeSubmit.textContent = currentAccessMode() === 'admin' ? 'Update on Device' : 'Propose Edit';
-        el.composeCancel.hidden = false;
-        el.composeBody.focus?.();
-      });
-      footActions.appendChild(editBtn);
+  el.composeHeading.textContent = editorMode === 'new' ? 'New note' : (title || titleFromText(text) || (writable ? 'Edit note' : 'Note'));
+  el.composeTitle.value = title;
+  el.composeTitle.placeholder = 'Title';
+  el.composeBody.value = text;
+  el.composeFolder.value = folder;
+  const readOnly = editorMode === 'view';
+  el.composeTitle.readOnly = readOnly;
+  el.composeBody.readOnly = readOnly;
+  el.composeFolder.readOnly = editorMode !== 'new';
+  el.composeFolder.title = editorMode === 'new' ? 'Folder for this note. A new name creates the folder.' : 'Move notes between folders in the PACT app.';
+  el.composeSubmit.hidden = readOnly;
+  el.composeSubmitLabel.textContent = admin ? 'Save' : 'Send for review';
+  el.composeMode.textContent = readOnly ? 'READ-ONLY' : admin ? 'SAVES TO DEVICE' : 'NEEDS APPROVAL';
+  el.composeMode.className = readOnly ? 'badge muted' : admin ? 'badge admin' : 'badge write';
+  el.composeHint.textContent = readOnly
+    ? 'Read-only. To edit, connect again and choose Review & Save or Admin on your device.'
+    : editorMode === 'new'
+      ? 'Give the note a name, or leave it blank and PACT names it from the first line. Ctrl+S saves.'
+      : 'Ctrl+S saves. Esc goes back.';
+  el.editorCopy.hidden = !note || !allowCopy;
+  el.editor.className = `editor${readOnly ? ' readonly' : ''}${allowCopy ? '' : ' no-copy'}`;
+  el.composeError.textContent = error;
+  el.composeError.hidden = !error;
+  editorStart = { title: el.composeTitle.value, body: el.composeBody.value, folder: el.composeFolder.value };
+  updateEditorMeta();
+  setDrawer(false);
+  el.editor.hidden = false;
+  if (editorMode === 'new' && !body) el.composeTitle.focus?.();
+  else if (!readOnly) el.composeBody.focus?.();
+  else el.composeCancel.focus?.();
+}
+
+function editorDirty() {
+  return editorMode && editorMode !== 'view' && (
+    el.composeTitle.value !== editorStart.title ||
+    el.composeBody.value !== editorStart.body ||
+    el.composeFolder.value !== editorStart.folder);
+}
+
+function closeEditor({ force = false } = {}) {
+  if (el.editor.hidden) return;
+  if (!force && editorDirty() && typeof globalThis.confirm === 'function' &&
+      !globalThis.confirm('Discard the changes to this note?')) {
+    return;
+  }
+  resetComposeForm();
+}
+
+async function submitEditor() {
+  if (!canComposeInBrowser() || editorMode === 'view') return;
+  const title = (el.composeTitle.value || '').trim();
+  const body = el.composeBody.value || '';
+  const folderName = (el.composeFolder.value || '').trim();
+  const isEdit = editorMode === 'edit' && Boolean(editingNoteId);
+  const showError = (text) => {
+    el.composeError.textContent = text;
+    el.composeError.hidden = false;
+  };
+  let kind = isEdit ? 'note_edit' : 'note_create';
+  if (!title && !body.trim()) {
+    if (isEdit || !folderName) {
+      showError('Write a name or a note before saving.');
+      return;
     }
-    if (grant?.allowCopy) {
-      const copyBtn = document.createElement('button');
-      copyBtn.type = 'button';
-      copyBtn.className = 'secondary small';
-      copyBtn.textContent = 'Copy text';
-      copyBtn.addEventListener('click', async () => {
-        try {
-          await navigator.clipboard.writeText(note.body || '');
-          copyBtn.textContent = 'Copied';
-          setTimeout(() => { copyBtn.textContent = 'Copy text'; }, 1500);
-        } catch {
-          copyBtn.textContent = 'Copy failed';
-        }
-      });
-      footActions.appendChild(copyBtn);
-    }
-    if (footActions.childElementCount > 0) foot.appendChild(footActions);
-    card.appendChild(foot);
-    el.notesList.appendChild(card);
+    kind = 'folder_create';
+  }
+  if (title.length + body.length > maxNoteChars) {
+    showError(`This note is too long for PACT Web. Keep it under ${maxNoteChars.toLocaleString('en')} characters, or write it in the app.`);
+    return;
+  }
+  el.composeSubmit.disabled = true;
+  try {
+    await sendBrowserCommand('write', {
+      kind,
+      id: isEdit ? editingNoteId : undefined,
+      folderName: folderName || undefined,
+      title: title || undefined,
+      body,
+      createdAtMs: Date.now(),
+    });
+    showToast(currentAccessMode() === 'admin'
+      ? 'Saving on your device…'
+      : 'Sent. Approve it on your device to save it.');
+    resetComposeForm();
+  } catch (err) {
+    showError(err.message || 'Could not send the note. Check the connection and try again.');
+  } finally {
+    el.composeSubmit.disabled = false;
+  }
+}
+
+async function toggleTodo(note, index) {
+  const items = parseTodoLines(note.body).filter((entry) => entry.text.trim());
+  if (!items[index]) return;
+  items[index].done = !items[index].done;
+  const body = serializeTodoLines(items);
+  // Show the tick at once; the device sends the saved note back.
+  session.notes.set(note.id, { ...note, body });
+  renderNotes();
+  try {
+    await sendBrowserCommand('write', {
+      kind: 'note_edit', id: note.id, title: noteTitle(note) || undefined, body, createdAtMs: Date.now(),
+    });
+  } catch (err) {
+    session?.notes?.set(note.id, note);
+    renderNotes();
+    showToast(err.message || 'Could not update the list.');
+  }
+}
+
+async function copyText(text, done) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(done);
+  } catch {
+    showToast('Your browser blocked copying. Select the text and press Ctrl+C.');
   }
 }
 
@@ -659,16 +1165,23 @@ async function applyGrantAndFrames(current, grantCiphertext, frames) {
       const nextText = typeof payload.text === 'string' ? payload.text : '';
       lastSentClipboard = nextText;
       el.clipboardInput.value = nextText;
-      el.clipboardStatus.textContent = nextText
-        ? `Received from device at ${formatTime(payload.updatedAtMs || Date.now())}`
-        : 'Device clipboard is currently empty.';
+      setClipStatus(nextText
+        ? `Received your device's clipboard at ${formatTime(payload.updatedAtMs || Date.now())} (${nextText.length} characters).`
+        : "Your device's clipboard is empty.", nextText ? 'ok' : '');
       if (el.clipboardAuto?.checked && nextText && document.hasFocus?.()) {
         navigator.clipboard?.writeText(nextText).catch(() => {});
       }
       dirty = true;
+    } else if (payload.kind === 'clipboard_ack') {
+      if (clipboardAckTimer) { clearTimeout(clipboardAckTimer); clipboardAckTimer = null; }
+      if (payload.ok) {
+        setClipStatus(`Copied on your device at ${formatTime(payload.updatedAtMs || Date.now())} (${Number(payload.chars) || 0} characters). Paste it anywhere there.`, 'ok');
+      } else {
+        setClipStatus(String(payload.message || 'Your device could not copy the text.'), 'err');
+      }
+      dirty = true;
     } else if (payload.kind === 'proposal_notice') {
-      el.composeStatus.hidden = false;
-      el.composeStatus.textContent = payload.message || 'Device reviewed your proposal.';
+      showToast(String(payload.message || 'Your device reviewed the change.'));
       dirty = true;
     }
   }
@@ -1014,72 +1527,132 @@ for (const btn of [el.disconnectBtn, el.headerDisconnect]) {
   });
 }
 
-el.searchInput.addEventListener('input', renderNotes);
+function onSearch(source, other) {
+  searchQuery = source.value || '';
+  other.value = searchQuery;
+  renderNotes();
+}
+el.searchInput.addEventListener('input', () => onSearch(el.searchInput, el.searchMobile));
+el.searchMobile.addEventListener('input', () => onSearch(el.searchMobile, el.searchInput));
+
+for (const [row, kind] of [
+  [el.navAll, 'all'], [el.navPinned, 'pinned'], [el.navCode, 'code'],
+  [el.navTodo, 'todo'], [el.navClipboard, 'clipboard'],
+]) {
+  row.addEventListener('click', () => setView({ kind }));
+}
+el.menuBtn.addEventListener('click', () => setDrawer(true));
+el.sidebarClose.addEventListener('click', () => setDrawer(false));
+el.scrim.addEventListener('click', () => setDrawer(false));
+el.viewToggle.addEventListener('click', () => {
+  gridMode = !gridMode;
+  renderNotes();
+});
+el.newNoteBtn.addEventListener('click', () => openEditor(null));
+el.fabNew.addEventListener('click', () => openEditor(null));
+// Like the app's Paste button: a new note from this computer's clipboard.
+el.pasteNoteBtn.addEventListener('click', async () => {
+  let text = '';
+  try { text = (await navigator.clipboard?.readText?.()) || ''; } catch {}
+  openEditor(null, text
+    ? { body: text }
+    : { error: 'This browser did not share its clipboard. Click in the note and press Ctrl+V to paste.' });
+});
+
+el.composeCancel.addEventListener('click', () => closeEditor());
+el.composeSubmit.addEventListener('click', submitEditor);
+el.composeBody.addEventListener('input', updateEditorMeta);
+el.composeTitle.addEventListener('input', () => {
+  el.composeError.hidden = true;
+  el.composeHeading.textContent = el.composeTitle.value.trim() || (editorMode === 'new' ? 'New note' : 'Edit note');
+});
+el.composeTitle.addEventListener('keydown', (event) => {
+  if (event?.key === 'Enter') {
+    event.preventDefault?.();
+    el.composeBody.focus?.();
+  }
+});
+el.editorCopy.addEventListener('click', () => {
+  const title = el.composeTitle.value.trim();
+  const body = el.composeBody.value;
+  copyText(title && body.trim() ? `${title}\n\n${body}` : body || title, 'Note copied.');
+});
+
+document.addEventListener('keydown', (event) => {
+  if (!event) return;
+  if (!el.editor.hidden) {
+    if (event.key === 'Escape') {
+      event.preventDefault?.();
+      closeEditor();
+    } else if ((event.ctrlKey || event.metaKey) && (event.key === 's' || event.key === 'S')) {
+      event.preventDefault?.();
+      submitEditor();
+    }
+  } else if (event.key === 'Escape' && el.notesPanel.className.includes('drawer-open')) {
+    setDrawer(false);
+  }
+});
 
 el.refreshBtn?.addEventListener('click', async () => {
   if (!session || session.stage !== 'approved') return;
   el.refreshBtn.disabled = true;
-  el.refreshBtn.textContent = 'Refreshing…';
   try {
     await sendBrowserCommand('refresh_request', {
       kind: 'refresh_request',
       requestedAtMs: Date.now(),
     });
-    el.notesStatus.hidden = false;
-    el.notesStatus.textContent = 'Refresh requested from your PACT device.';
+    showToast('Asked your device for the latest notes.');
     await pollFrames();
   } catch (err) {
-    el.notesStatus.hidden = false;
-    el.notesStatus.textContent = err.message || 'Could not request refresh.';
+    showToast(err.message || 'Could not ask your device to refresh.');
   } finally {
     el.refreshBtn.disabled = false;
-    el.refreshBtn.textContent = 'Refresh';
   }
 });
 
-el.composeCancel?.addEventListener('click', () => {
-  resetComposeForm();
-});
+// ---------- Shared clipboard ----------
 
-el.composeSubmit?.addEventListener('click', async () => {
-  if (!canComposeInBrowser()) return;
-  const bodyText = (el.composeBody.value || '').trim();
-  const folderName = (el.composeFolder.value || '').trim();
-  if (!bodyText && !folderName) return;
-  el.composeSubmit.disabled = true;
+function setClipStatus(text, tone = '') {
+  el.clipboardStatus.textContent = text;
+  el.clipboardStatus.className = `clip-status ${tone}`.trim();
+}
+
+async function readBrowserClipboard() {
   try {
-    const isEdit = Boolean(editingNoteId);
-    await sendBrowserCommand('write', {
-      kind: isEdit ? 'note_edit' : (bodyText ? 'note_create' : 'folder_create'),
-      id: editingNoteId || undefined,
-      folderName: folderName || undefined,
-      body: bodyText,
-      createdAtMs: Date.now(),
-    });
-    el.composeStatus.hidden = false;
-    el.composeStatus.textContent = currentAccessMode() === 'admin'
-      ? 'Sent to device.'
-      : 'Sent to phone for Review & Save.';
-    resetComposeForm();
-  } catch (err) {
-    el.composeStatus.hidden = false;
-    el.composeStatus.textContent = err.message || 'Could not send note.';
-  } finally {
-    el.composeSubmit.disabled = false;
+    const text = await navigator.clipboard?.readText?.();
+    return typeof text === 'string' ? text : null;
+  } catch {
+    return null;
   }
-});
+}
+
+async function sendClipboardToDevice(text) {
+  if (clipboardAckTimer) clearTimeout(clipboardAckTimer);
+  await sendBrowserCommand('clipboard', {
+    kind: 'clipboard_push',
+    text,
+    updatedAtMs: Date.now(),
+  });
+  lastSentClipboard = text;
+  setClipStatus(`Sent ${text.length} characters. Waiting for your device to confirm…`, 'wait');
+  // Older PACT versions copy the text without confirming.
+  clipboardAckTimer = setTimeout(() => {
+    clipboardAckTimer = null;
+    setClipStatus('Sent, but your device has not confirmed yet. Keep PACT open on the device: it checks for new text every 2 seconds.', 'wait');
+  }, 12_000);
+}
 
 el.clipboardPull?.addEventListener('click', async () => {
   if (!currentAllowsClipboard()) return;
   el.clipboardPull.disabled = true;
-  el.clipboardStatus.textContent = 'Asking device for latest clipboard…';
+  setClipStatus("Asking your device for its clipboard…", 'wait');
   try {
     await sendBrowserCommand('clipboard', {
       kind: 'clipboard_get',
       requestedAtMs: Date.now(),
     });
   } catch (err) {
-    el.clipboardStatus.textContent = err.message || 'Could not request device clipboard.';
+    setClipStatus(err.message || "Could not ask your device for its clipboard.", 'err');
   } finally {
     el.clipboardPull.disabled = false;
   }
@@ -1087,20 +1660,37 @@ el.clipboardPull?.addEventListener('click', async () => {
 
 el.clipboardPush?.addEventListener('click', async () => {
   if (!currentAllowsClipboard()) return;
-  const text = el.clipboardInput.value || '';
   el.clipboardPush.disabled = true;
   try {
-    await sendBrowserCommand('clipboard', {
-      kind: 'clipboard_push',
-      text,
-      updatedAtMs: Date.now(),
-    });
-    lastSentClipboard = text;
-    el.clipboardStatus.textContent = 'Sent clipboard text to your PACT device.';
+    let text = el.clipboardInput.value || '';
+    if (!text) {
+      // Nothing typed: send what this computer has copied.
+      text = (await readBrowserClipboard()) || '';
+      el.clipboardInput.value = text;
+    }
+    if (!text) {
+      setClipStatus('Type or paste some text into the box first (Ctrl+V), then Send to device.', 'err');
+      el.clipboardInput.focus?.();
+      return;
+    }
+    await sendClipboardToDevice(text);
   } catch (err) {
-    el.clipboardStatus.textContent = err.message || 'Could not push clipboard text.';
+    setClipStatus(err.message || 'Could not send the text to your device.', 'err');
   } finally {
     el.clipboardPush.disabled = false;
+  }
+});
+
+el.clipboardPaste?.addEventListener('click', async () => {
+  const text = await readBrowserClipboard();
+  if (text === null) {
+    setClipStatus('Your browser did not share its clipboard. Click in the box and press Ctrl+V.', 'err');
+    el.clipboardInput.focus?.();
+  } else if (!text) {
+    setClipStatus("This computer's clipboard is empty.", '');
+  } else {
+    el.clipboardInput.value = text;
+    setClipStatus(`Pasted ${text.length} characters. Press Send to device.`, '');
   }
 });
 
@@ -1109,28 +1699,18 @@ el.clipboardCopy?.addEventListener('click', async () => {
   if (!text) return;
   try {
     await navigator.clipboard.writeText(text);
-    el.clipboardStatus.textContent = 'Copied to this browser clipboard.';
+    setClipStatus('Copied to this computer.', 'ok');
   } catch {
-    el.clipboardStatus.textContent = 'Browser blocked clipboard copy.';
+    setClipStatus('Your browser blocked copying. Select the text and press Ctrl+C.', 'err');
   }
 });
 
 async function tryFocusClipboardSync() {
   if (!el.clipboardAuto?.checked || !currentAllowsClipboard() || document.hidden) return;
-  try {
-    const clipText = await navigator.clipboard?.readText?.();
-    if (typeof clipText === 'string' && clipText && clipText !== lastSentClipboard) {
-      lastSentClipboard = clipText;
-      el.clipboardInput.value = clipText;
-      await sendBrowserCommand('clipboard', {
-        kind: 'clipboard_push',
-        text: clipText,
-        updatedAtMs: Date.now(),
-      });
-      el.clipboardStatus.textContent = 'Synced browser clipboard on focus.';
-    }
-  } catch {
-    // Browsers may require explicit permission for clipboard.readText().
+  const clipText = await readBrowserClipboard();
+  if (typeof clipText === 'string' && clipText && clipText !== lastSentClipboard) {
+    el.clipboardInput.value = clipText;
+    await sendClipboardToDevice(clipText);
   }
 }
 

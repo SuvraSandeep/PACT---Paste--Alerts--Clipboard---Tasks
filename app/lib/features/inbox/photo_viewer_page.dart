@@ -13,6 +13,7 @@ import '../../settings/appearance_settings.dart';
 import '../../settings/pact_achievements.dart';
 import 'document_capture_service.dart';
 import 'note_organizer_sheet.dart';
+import 'note_title.dart';
 import 'photo_enhancer.dart';
 
 /// Full-screen photos. Swipe (or use the arrow buttons and keys) to move
@@ -232,9 +233,19 @@ class _PhotoViewerPageState extends State<PhotoViewerPage> {
         initialText: text,
         suggestions: suggestPhotoNames(text),
         onSave: (edited) async {
+          // Notes always have a name; this one comes from the scanned text.
+          final name = await widget.repository.availableTopicName(
+            defaultNoteTitle(edited),
+          );
+          final topic = await widget.repository.createCollection(
+            'topic',
+            name,
+            parentFolderId: folderId,
+          );
           final note = await widget.repository.createTextInFolder(
             edited,
             folderId,
+            topicIds: [topic.id],
           );
           return note.id;
         },

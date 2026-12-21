@@ -757,8 +757,8 @@ class HowThisPageWasMade extends StatelessWidget {
     final facts = [
       'App version: $version',
       'Database schema: ${LocalItemRepository.schemaVersion}',
-      'Change IDs so far: CHG-0001 to CHG-0125',
-      'Numbered test cases: TC-001 to TC-111',
+      'Change IDs so far: CHG-0001 to CHG-0130',
+      'Numbered test cases: TC-001 to TC-115',
       'Dead bugs in the museum: ${deadBugs.length}',
     ];
     const madeUp = [

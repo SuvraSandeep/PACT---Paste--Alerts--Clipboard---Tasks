@@ -776,6 +776,43 @@ class WebRelayClient {
     );
   }
 
+  /// Tells the browser whether text it sent reached this device's clipboard,
+  /// so PACT Web can show an honest delivered or failed state.
+  Future<void> pushClipboardAck(
+    WebPreparedSession prepared, {
+    required bool ok,
+    required int chars,
+    String? message,
+  }) async {
+    final seq = prepared.nextSequence++;
+    final msgId = 'cack-${prepared.scopeEpoch}-$seq-${_rng.nextInt(1 << 20)}';
+    final enc = await encryptEnvelope(
+      trafficKeyBytes: prepared.trafficKeyBytes,
+      aadText:
+          'PACT-WEB-FRAME-V1|${prepared.sid}|epoch=${prepared.scopeEpoch}|seq=$seq|msg=$msgId',
+      payload: {
+        'kind': 'clipboard_ack',
+        'ok': ok,
+        'chars': chars,
+        'message': ?message,
+        'updatedAtMs': DateTime.now().toUtc().millisecondsSinceEpoch,
+      },
+    );
+    await _postFramesWithBackoff(
+      sid: prepared.sid,
+      nativeToken: prepared.nativeToken,
+      batch: [
+        {
+          'sequence': seq,
+          'messageId': msgId,
+          'scopeEpoch': prepared.scopeEpoch,
+          'nonce': enc.nonceB64,
+          'ciphertext': enc.ciphertextB64,
+        },
+      ],
+    );
+  }
+
   Future<void> pushProposalNotice(
     WebPreparedSession prepared,
     String message,

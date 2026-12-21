@@ -13,6 +13,7 @@ import 'folder_lock_service.dart';
 import 'inbox_controller.dart';
 import 'note_editor_page.dart';
 import 'note_organizer_sheet.dart';
+import 'note_title.dart';
 import 'system_bridge.dart';
 import 'txt_file_service.dart';
 import '../../settings/appearance_settings.dart';
@@ -2336,7 +2337,7 @@ class _InboxPanelState extends State<InboxPanel> {
       final body = item.body.trim();
       final rest = body == title
           ? ''
-          : (lines.first.trim() == title
+          : (lines.first.trim() == title || titleFromText(lines.first) == title
                 ? lines.skip(1).join('\n').trim()
                 : item.body);
       return Column(

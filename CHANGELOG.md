@@ -1,5 +1,13 @@
 # Changelog
 
+## v16.6.0-preview.1 — 21 December 2026
+
+Experimental Android, Windows, and PACT Web preview:
+
+- **Note names & automatic titles:** Editable note name lives at the top of each note with unique automatic defaults from line 1 or date when left blank (including OCR captures and notes written from PACT Web).
+- **App-matched PACT Web + clarity landing page:** Added the PACT favicon/branding, plain-English overview for first-time judges and users, direct v16.6 APK/Windows download links, full app-synced About interactive realm, app-style connected sidebar/cards/editor adapting to Read-only/Review & Save/Admin/Clipboard permissions, and clipboard-to-phone delivery receipts.
+- **Verification:** Signed Android APK (`versionCode 45`, pinned cert), unsigned Windows ZIP (`--no-tree-shake-icons`), Flutter formatting/analysis, WSL tests (`168/169` + focused rerun), PACT Web (`28/28`), and `workerd` E2EE smoke passed. Physical device acceptance and Windows Store certification remain open.
+
 ## v16.4.0-preview.1 — 20 December 2026`n`nExperimental Android and Windows preview with an updated note editor, photo text recognition path and browser About/download experience. The Android APK is signed with the established direct-install key; Windows remains unsigned. Local Flutter formatting/analysis, Android and Windows builds, Web 22/22 and Worker bundling passed. Linux Flutter 163/164; Noise pairing and physical device acceptance remain open.`n`n
 ## v16.3.0-preview.1 — 20 December 2026`n`nExperimental public preview: photo organization, capture, enhancement, encrypted combined notes/photo backup and expanded About. The signed Android APK uses versionCode 42 and the existing PACT signing certificate; the Windows ZIP is unsigned. Local builds and Flutter analysis passed. Initial full Flutter suite: 152 passed, 6 failed. Physical acceptance and Store signing remain open.`n`n
 ## v16.0.1-preview.1 — 19 December 2026

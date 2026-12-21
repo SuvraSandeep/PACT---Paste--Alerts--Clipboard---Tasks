@@ -122,6 +122,30 @@ class _AboutRealmPageState extends State<AboutRealmPage>
 
   static const List<_MajorVersionInfo> _majorVersions = [
     _MajorVersionInfo(
+      version: 'v16',
+      title: 'Photos, names and a real note title',
+      tagline: '“Every note and every photo finally answers to a name.”',
+      accent: Color(0xFFF59E0B),
+      items: [
+        (
+          '+ NOTE NAMES',
+          'Each note has a name at the top, like a Keep title. It is also the note\'s topic. Leave it blank and the first line becomes the name.',
+        ),
+        (
+          '+ WEB = APP',
+          'After you connect, the browser shows the same sidebar, note cards, note names and editor as the app, shaped by the access you approved. Clipboard text sent from the browser now reports back when your device has copied it.',
+        ),
+        (
+          '+ PHOTOS',
+          'Take photo, unique photo names, Scan for text, Enhance, Rotate, Crop, Find page, PDF export and a similar-photo finder.',
+        ),
+        (
+          '+ SAFETY NETS',
+          'One encrypted backup for notes and photos, a Bin keep-time setting, and Undo for bulk and photo edits.',
+        ),
+      ],
+    ),
+    _MajorVersionInfo(
       version: 'v15',
       title: 'Easier browser access',
       tagline: '“Choose a note, then approve exactly what the browser sees.”',
@@ -428,7 +452,7 @@ class _AboutRealmPageState extends State<AboutRealmPage>
   _StoryMode _storyMode = _StoryMode.pain;
   String? _activeAchievement;
   final Set<String> _unlockedAchievements = <String>{};
-  final Set<String> _expandedVersions = {'v15'};
+  final Set<String> _expandedVersions = {'v16'};
   bool _localSerious = false;
   bool _localSounds = false;
   int _forbiddenPresses = 0;
@@ -442,7 +466,7 @@ class _AboutRealmPageState extends State<AboutRealmPage>
   final KonamiTracker _konami = KonamiTracker();
   final FocusNode _pageFocus = FocusNode();
 
-  static const _appVersion = '16.4.0';
+  static const _appVersion = '16.6.0';
 
   DateTime get _today => widget.now?.call() ?? DateTime.now();
 
@@ -1167,7 +1191,7 @@ class _AboutRealmPageState extends State<AboutRealmPage>
                       const SizedBox(height: 4),
                       Text(
                         _serious
-                            ? 'Version 16.4. Local-first notes and photos for Android and Windows.'
+                            ? 'Version 16.6. Local-first notes and photos for Android and Windows.'
                             : 'Welcome to About. You’re one of ~4 humans who ever click this.',
                         style: TextStyle(
                           fontFamily: 'monospace',
@@ -1746,7 +1770,7 @@ class _AboutRealmPageState extends State<AboutRealmPage>
                       ),
                       const SizedBox(height: 2),
                       Text(
-                        'Version History (v15 → v0)',
+                        'Version History (v16 → v0)',
                         style: theme.textTheme.titleLarge?.copyWith(
                           fontWeight: FontWeight.w800,
                         ),

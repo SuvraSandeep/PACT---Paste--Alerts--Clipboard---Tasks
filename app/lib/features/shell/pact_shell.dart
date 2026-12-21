@@ -12,6 +12,7 @@ import '../inbox/folder_lock_service.dart';
 import '../inbox/inbox_controller.dart';
 import '../inbox/inbox_panel.dart';
 import '../inbox/note_editor_page.dart';
+import '../inbox/note_title.dart';
 import '../inbox/sample_workspace.dart';
 import '../inbox/recycle_bin_panel.dart';
 import '../inbox/system_bridge.dart';
@@ -701,13 +702,14 @@ class _PactShellState extends State<PactShell> with WidgetsBindingObserver {
     };
     web.onClipboardPushReceived = (session, text) async {
       await Clipboard.setData(ClipboardData(text: text));
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Updated device clipboard from PACT Web.'),
+      if (!mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        SnackBar(
+          content: Text(
+            'Copied ${text.length} characters from PACT Web. Paste anywhere.',
           ),
-        );
-      }
+        ),
+      );
     };
     web.onAdminProposal = (session, proposal) async {
       final summary = await _applyWebProposal(proposal);
@@ -745,6 +747,7 @@ class _PactShellState extends State<PactShell> with WidgetsBindingObserver {
     }
 
     late String notice;
+    final requestedTitle = (proposal.title ?? '').trim();
     if (proposal.kind == 'folder_create') {
       notice = requestedFolder.isEmpty
           ? 'Folder verified on device.'
@@ -757,16 +760,82 @@ class _PactShellState extends State<PactShell> with WidgetsBindingObserver {
       if (existing == null) {
         throw StateError('Target note is locked or missing.');
       }
-      await store.updateText(existing.id, proposal.body);
+      final body = proposal.body.trim().isEmpty && requestedTitle.isNotEmpty
+          ? requestedTitle
+          : proposal.body;
+      if (body != existing.body) await store.updateText(existing.id, body);
+      if (requestedTitle.isNotEmpty) {
+        final topics = await store.listCollections('topic');
+        final currentName = [
+          for (final id in existing.topicIds)
+            ...topics.where((t) => t.id == id).map((t) => t.name.trim()),
+        ].join(' · ');
+        if (currentName != requestedTitle) {
+          final topicId = await _webNoteTopicId(
+            store,
+            requestedTitle,
+            existing.folderId,
+          );
+          await store.setItemTopics(existing.id, [
+            topicId,
+            ...existing.topicIds.skip(1).where((id) => id != topicId).take(19),
+          ]);
+        }
+      }
       notice = 'Note updated on device.';
     } else {
-      await store.createTextInFolder(proposal.body, folderId);
-      notice = 'New note saved on device.';
+      final body = proposal.body.trim().isEmpty && requestedTitle.isNotEmpty
+          ? requestedTitle
+          : proposal.body;
+      // Every note has a name, like notes written in the app.
+      final topicId = await _webNoteTopicId(
+        store,
+        requestedTitle.isNotEmpty ? requestedTitle : defaultNoteTitle(body),
+        folderId,
+        reuseExisting: requestedTitle.isNotEmpty,
+      );
+      await store.createTextInFolder(body, folderId, topicIds: [topicId]);
+      notice = requestedTitle.isNotEmpty
+          ? 'Note "$requestedTitle" saved on device.'
+          : 'New note saved on device.';
     }
     if (mounted) {
       setState(() => _inboxRevision++);
     }
     return notice;
+  }
+
+  /// The topic that names a note sent from PACT Web. An existing topic in the
+  /// same folder is reused; a name taken elsewhere gets a " (2)" style suffix
+  /// because topic names are unique across folders.
+  Future<String> _webNoteTopicId(
+    LocalItemRepository store,
+    String name,
+    String folderId, {
+    bool reuseExisting = true,
+  }) async {
+    var clean = name.replaceAll(RegExp(r'[\x00-\x1F\x7F]'), ' ').trim();
+    if (clean.isEmpty) clean = defaultNoteTitle('');
+    if (clean.length > 60) clean = clean.substring(0, 60).trim();
+    final photoTopics = await store.photoNamedTopicIds();
+    for (final topic
+        in reuseExisting
+            ? await store.listCollections('topic')
+            : const <PactCollection>[]) {
+      if (topic.name.trim().toLowerCase() == clean.toLowerCase() &&
+          (topic.parentFolderId ?? LocalItemRepository.inboxFolderId) ==
+              folderId &&
+          !photoTopics.contains(topic.id)) {
+        return topic.id;
+      }
+    }
+    final available = await store.availableTopicName(clean);
+    final created = await store.createCollection(
+      'topic',
+      available,
+      parentFolderId: folderId,
+    );
+    return created.id;
   }
 
   Future<void> _refreshAllActiveWebSessions() async {
@@ -813,6 +882,13 @@ class _PactShellState extends State<PactShell> with WidgetsBindingObserver {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (proposal.title?.trim().isNotEmpty == true) ...[
+                    Text(
+                      'Note name: ${proposal.title!.trim()}',
+                      style: Theme.of(dialogContext).textTheme.titleSmall,
+                    ),
+                    const SizedBox(height: 8),
+                  ],
                   if (proposal.folderName?.trim().isNotEmpty == true) ...[
                     Text(
                       'Folder: ${proposal.folderName!.trim()}',

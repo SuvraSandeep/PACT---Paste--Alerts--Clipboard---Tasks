@@ -12,6 +12,7 @@ import '../../settings/appearance_settings.dart';
 import 'note_diff_page.dart';
 import 'note_markdown_preview.dart';
 import 'note_text_tools.dart';
+import 'note_title.dart';
 import 'txt_file_service.dart';
 
 /// A specialized TextEditingController that supports live normal & regex search
@@ -440,10 +441,10 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
     text: widget.item?.body ?? widget.initialText ?? '',
   );
   late final TextEditingController _topicController = TextEditingController();
-  late final FocusNode _titleFocusNode = FocusNode();
+  late final FocusNode _titleFocusNode = FocusNode(debugLabel: 'note-name');
   Set<String> _photoTopicIds = const {};
   late final UndoHistoryController _undoController = UndoHistoryController();
-  late final FocusNode _editorFocusNode = FocusNode();
+  late final FocusNode _editorFocusNode = FocusNode(debugLabel: 'note-body');
   late final ScrollController _editorScrollController = ScrollController();
   late final ScrollController _gutterScrollController = ScrollController();
   final List<_EditorTab> _tabs = [];
@@ -715,6 +716,10 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
     if (mounted) setState(() => _error = null);
   }
 
+  /// The name a note gets when it is saved without one.
+  String _suggestedTitle(_EditorTab tab, String body) =>
+      defaultNoteTitle(tab.isTodoMode ? '' : body, todo: tab.isTodoMode);
+
   /// Enter in the title moves to the note, like a paper notebook.
   void _focusBody() {
     if (_activeIsTodo && !_rawTodoTextMode && _todoRows.isNotEmpty) {
@@ -926,10 +931,76 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
     );
   }
 
-  /// The title row, like Google Keep: a large, borderless Title above the
-  /// note. The title is the note's topic, so the folder sits next to it and
-  /// a clash with another folder is explained while typing.
+  /// The note's name, written at the top of the note like a Google Keep
+  /// title. The name is also the note's topic. Left blank, it shows the
+  /// automatic name the note will get, which can be changed by typing.
+  Widget _buildTitleField(ThemeData theme) {
+    final problem = _titleProblem();
+    final isLocal = widget.repository is LocalItemRepository;
+    final typed = _topicController.text.trim();
+    final hasContent = _activeIsTodo || _body.text.trim().isNotEmpty;
+    final suggested = isLocal && typed.isEmpty && hasContent
+        ? _suggestedTitle(_activeTab, _body.text)
+        : null;
+    final helper = problem != null
+        ? null
+        : suggested != null
+        ? 'Automatic name. Type to change it.'
+        : typed.isEmpty
+        ? (_activeIsTodo
+              ? 'Name this list. The name is also its topic.'
+              : 'Name this note. The name is also its topic.')
+        : null;
+    final line = theme.colorScheme.outlineVariant.withValues(alpha: 0.45);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
+      child: TextField(
+        key: const Key('note-editor-topic-name'),
+        controller: _topicController,
+        focusNode: _titleFocusNode,
+        autofocus: widget.item == null,
+        textInputAction: TextInputAction.next,
+        textCapitalization: TextCapitalization.sentences,
+        maxLength: 60,
+        maxLines: 1,
+        onSubmitted: (_) => _focusBody(),
+        style: theme.textTheme.titleLarge?.copyWith(
+          fontWeight: FontWeight.w700,
+        ),
+        decoration: InputDecoration(
+          labelText: _activeIsTodo ? 'List name' : 'Note name',
+          floatingLabelBehavior: FloatingLabelBehavior.always,
+          hintText: suggested ?? (_activeIsTodo ? 'Shopping list' : 'Title'),
+          helperText: helper,
+          errorText: problem?.message,
+          errorMaxLines: 3,
+          helperMaxLines: 2,
+          filled: false,
+          isDense: true,
+          counterText: '',
+          prefixIcon: const Icon(Icons.drive_file_rename_outline, size: 20),
+          prefixIconConstraints: const BoxConstraints(
+            minWidth: 36,
+            minHeight: 40,
+          ),
+          contentPadding: const EdgeInsets.symmetric(vertical: 8),
+          border: UnderlineInputBorder(borderSide: BorderSide(color: line)),
+          enabledBorder: UnderlineInputBorder(
+            borderSide: BorderSide(color: line),
+          ),
+          focusedBorder: UnderlineInputBorder(
+            borderSide: BorderSide(color: theme.colorScheme.primary, width: 2),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Where the note is saved, plus quick ways to fix or reuse a name.
   Widget _buildTopicHeaderBar(ThemeData theme) {
+    if (widget.repository is! LocalItemRepository) {
+      return const SizedBox.shrink();
+    }
     final activeFolderId = _activeTab.item?.folderId ?? _newFolderId;
     final folderTopics = _topics
         .where(
@@ -939,107 +1010,62 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
               !_photoTopicIds.contains(t.id),
         )
         .toList(growable: false);
-    final isLocalRepo = widget.repository is LocalItemRepository;
-    final problem = _titleProblem();
-    final moveTo = problem?.moveTo;
-
+    final moveTo = _titleProblem()?.moveTo;
     return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      padding: const EdgeInsets.only(bottom: 6),
+      child: Wrap(
+        spacing: 8,
+        runSpacing: 4,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          TextField(
-            key: const Key('note-editor-topic-name'),
-            controller: _topicController,
-            focusNode: _titleFocusNode,
-            textInputAction: TextInputAction.next,
-            textCapitalization: TextCapitalization.sentences,
-            maxLength: 60,
-            maxLines: 1,
-            onSubmitted: (_) => _focusBody(),
-            style: theme.textTheme.headlineSmall?.copyWith(
-              fontWeight: FontWeight.w700,
-            ),
-            decoration: InputDecoration(
-              hintText: _activeIsTodo ? 'List title' : 'Title',
-              helperText: problem == null
-                  ? 'The title is also the topic, so you can find it in Folders.'
-                  : null,
-              errorText: problem?.message,
-              errorMaxLines: 3,
-              filled: false,
-              isDense: true,
-              counterText: '',
-              contentPadding: const EdgeInsets.symmetric(
-                horizontal: 4,
-                vertical: 8,
-              ),
-              border: InputBorder.none,
-              enabledBorder: InputBorder.none,
-              focusedBorder: InputBorder.none,
-              errorBorder: InputBorder.none,
-              focusedErrorBorder: InputBorder.none,
-            ),
+          ActionChip(
+            key: const Key('note-editor-folder-chip'),
+            avatar: const Icon(Icons.folder_outlined, size: 16),
+            label: Text(_currentFolderName()),
+            tooltip: _activeTab.item == null
+                ? 'Choose the folder for this note'
+                : 'Change folder and topics',
+            onPressed: _activeTab.item == null
+                ? _chooseNewFolder
+                : _organizeActive,
           ),
-          if (isLocalRepo)
-            Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                ActionChip(
-                  key: const Key('note-editor-folder-chip'),
-                  avatar: const Icon(Icons.folder_outlined, size: 16),
-                  label: Text(_currentFolderName()),
-                  tooltip: _activeTab.item == null
-                      ? 'Choose the folder for this note'
-                      : 'Change folder and topics',
-                  onPressed: _activeTab.item == null
-                      ? _chooseNewFolder
-                      : _organizeActive,
-                ),
-                if (moveTo != null && _activeTab.item == null)
-                  TextButton.icon(
-                    key: const Key('note-editor-use-title-folder'),
-                    onPressed: () => setState(() {
-                      _newFolderId = moveTo.id;
-                      _newTopicId = null;
-                    }),
-                    icon: const Icon(Icons.drive_file_move_outline, size: 18),
-                    label: Text('Save in ${moveTo.name}'),
-                  ),
-                if (folderTopics.isNotEmpty)
-                  PopupMenuButton<String>(
-                    key: const Key('note-editor-pick-topic'),
-                    tooltip: 'Use a title that already exists in this folder',
-                    onSelected: (name) {
-                      _topicController.text = name;
-                      _focusBody();
-                    },
-                    itemBuilder: (_) => [
-                      for (final topic in folderTopics)
-                        PopupMenuItem<String>(
-                          value: topic.name,
-                          child: Text(topic.name),
-                        ),
-                    ],
-                    child: const Padding(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 12,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.tag, size: 18),
-                          SizedBox(width: 4),
-                          Text('Existing titles'),
-                          Icon(Icons.arrow_drop_down, size: 18),
-                        ],
-                      ),
-                    ),
+          if (moveTo != null && _activeTab.item == null)
+            TextButton.icon(
+              key: const Key('note-editor-use-title-folder'),
+              onPressed: () => setState(() {
+                _newFolderId = moveTo.id;
+                _newTopicId = null;
+              }),
+              icon: const Icon(Icons.drive_file_move_outline, size: 18),
+              label: Text('Save in ${moveTo.name}'),
+            ),
+          if (folderTopics.isNotEmpty)
+            PopupMenuButton<String>(
+              key: const Key('note-editor-pick-topic'),
+              tooltip: 'Use a name that already exists in this folder',
+              onSelected: (name) {
+                _topicController.text = name;
+                _focusBody();
+              },
+              itemBuilder: (_) => [
+                for (final topic in folderTopics)
+                  PopupMenuItem<String>(
+                    value: topic.name,
+                    child: Text(topic.name),
                   ),
               ],
+              child: const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.tag, size: 18),
+                    SizedBox(width: 4),
+                    Text('Existing names'),
+                    Icon(Icons.arrow_drop_down, size: 18),
+                  ],
+                ),
+              ),
             ),
         ],
       ),
@@ -1140,11 +1166,7 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
                         key: Key('todo-line-text-$index'),
                         controller: row.controller,
                         focusNode: row.focusNode,
-                        autofocus:
-                            widget.item == null &&
-                            index == 0 &&
-                            _todoRows.length == 1 &&
-                            row.controller.text.isEmpty,
+                        autofocus: false,
                         textInputAction: TextInputAction.next,
                         onSubmitted: (_) => _addTodoRow(afterIndex: index),
                         onChanged: (val) => _onTodoRowTextChanged(index, val),
@@ -1369,7 +1391,7 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
     try {
       final tab = _activeTab;
       final item = tab.item;
-      final topicText = _topicController.text.trim();
+      var topicText = _topicController.text.trim();
       tab.topicName = topicText;
       var effectiveBody = _body.text;
       // A title-only note keeps an empty note box on screen.
@@ -1403,6 +1425,18 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
               'This note is too long. Keep it under ${LocalItemRepository.maxBodyLength} characters.',
         );
         return;
+      }
+      // Every note has a name. A blank name becomes the suggested one shown
+      // in the name field, made unique so it never joins another note.
+      if (topicText.isEmpty &&
+          widget.repository is LocalItemRepository &&
+          !(item == null && _newTopicId != null)) {
+        final repo = widget.repository as LocalItemRepository;
+        topicText = await repo.availableTopicName(
+          _suggestedTitle(tab, effectiveBody),
+        );
+        tab.topicName = topicText;
+        _topicController.text = topicText;
       }
 
       if (item == null) {
@@ -2428,187 +2462,209 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
                                   ),
                                 ),
                                 clipBehavior: Clip.antiAlias,
-                                child:
-                                    (_activeIsTodo &&
-                                        !_rawTodoTextMode &&
-                                        !_isPreviewMode)
-                                    ? _buildInteractiveTodoEditor(theme)
-                                    : IndexedStack(
-                                        index: _isPreviewMode ? 1 : 0,
-                                        children: [
-                                          LayoutBuilder(
-                                            builder: (context, constraints) {
-                                              final isMono = widget
-                                                  .appearance
-                                                  .settings
-                                                  .isMonospace;
-                                              final isWrap = widget
-                                                  .appearance
-                                                  .settings
-                                                  .wordWrap;
-                                              final showGutter = widget
-                                                  .appearance
-                                                  .settings
-                                                  .showLineNumbers;
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    _buildTitleField(theme),
+                                    Expanded(
+                                      child:
+                                          (_activeIsTodo &&
+                                              !_rawTodoTextMode &&
+                                              !_isPreviewMode)
+                                          ? _buildInteractiveTodoEditor(theme)
+                                          : IndexedStack(
+                                              index: _isPreviewMode ? 1 : 0,
+                                              children: [
+                                                LayoutBuilder(
+                                                  builder: (context, constraints) {
+                                                    final isMono = widget
+                                                        .appearance
+                                                        .settings
+                                                        .isMonospace;
+                                                    final isWrap = widget
+                                                        .appearance
+                                                        .settings
+                                                        .wordWrap;
+                                                    final showGutter = widget
+                                                        .appearance
+                                                        .settings
+                                                        .showLineNumbers;
 
-                                              final baseStyle =
-                                                  theme.textTheme.bodyLarge ??
-                                                  const TextStyle(fontSize: 15);
-                                              final editorStyle = baseStyle
-                                                  .copyWith(
-                                                    fontFamily: isMono
-                                                        ? 'monospace'
-                                                        : null,
-                                                    fontSize: 15,
-                                                    height: 1.48,
-                                                  );
-                                              final editorStrut =
-                                                  StrutStyle.fromTextStyle(
-                                                    editorStyle,
-                                                    forceStrutHeight: true,
-                                                  );
+                                                    final baseStyle =
+                                                        theme
+                                                            .textTheme
+                                                            .bodyLarge ??
+                                                        const TextStyle(
+                                                          fontSize: 15,
+                                                        );
+                                                    final editorStyle =
+                                                        baseStyle.copyWith(
+                                                          fontFamily: isMono
+                                                              ? 'monospace'
+                                                              : null,
+                                                          fontSize: 15,
+                                                          height: 1.48,
+                                                        );
+                                                    final editorStrut =
+                                                        StrutStyle.fromTextStyle(
+                                                          editorStyle,
+                                                          forceStrutHeight:
+                                                              true,
+                                                        );
 
-                                              final lines = _body.text.split(
-                                                '\n',
-                                              );
-                                              final gutterWidth = !showGutter
-                                                  ? 0.0
-                                                  : lines.length >= 1000
-                                                  ? 50.0
-                                                  : 40.0;
-                                              final viewportWidth =
-                                                  (constraints.maxWidth -
-                                                          gutterWidth)
-                                                      .clamp(
-                                                        120.0,
-                                                        double.infinity,
-                                                      );
+                                                    final lines = _body.text
+                                                        .split('\n');
+                                                    final gutterWidth =
+                                                        !showGutter
+                                                        ? 0.0
+                                                        : lines.length >= 1000
+                                                        ? 50.0
+                                                        : 40.0;
+                                                    final viewportWidth =
+                                                        (constraints.maxWidth -
+                                                                gutterWidth)
+                                                            .clamp(
+                                                              120.0,
+                                                              double.infinity,
+                                                            );
 
-                                              var maxLen = 0;
-                                              for (final line in lines) {
-                                                if (line.length > maxLen) {
-                                                  maxLen = line.length;
-                                                }
-                                              }
-                                              final estimatedWidth =
-                                                  (maxLen + 15) * 10.0;
-                                              final contentWidth =
-                                                  estimatedWidth > viewportWidth
-                                                  ? estimatedWidth
-                                                  : viewportWidth;
-                                              final wrapMaxWidth =
-                                                  (viewportWidth - 24.0).clamp(
-                                                    60.0,
-                                                    double.infinity,
-                                                  );
+                                                    var maxLen = 0;
+                                                    for (final line in lines) {
+                                                      if (line.length >
+                                                          maxLen) {
+                                                        maxLen = line.length;
+                                                      }
+                                                    }
+                                                    final estimatedWidth =
+                                                        (maxLen + 15) * 10.0;
+                                                    final contentWidth =
+                                                        estimatedWidth >
+                                                            viewportWidth
+                                                        ? estimatedWidth
+                                                        : viewportWidth;
+                                                    final wrapMaxWidth =
+                                                        (viewportWidth - 24.0)
+                                                            .clamp(
+                                                              60.0,
+                                                              double.infinity,
+                                                            );
 
-                                              return Row(
-                                                crossAxisAlignment:
-                                                    CrossAxisAlignment.stretch,
-                                                children: [
-                                                  if (showGutter)
-                                                    _buildGutter(
-                                                      theme: theme,
-                                                      lines: lines,
-                                                      gutterWidth: gutterWidth,
-                                                      editorStyle: editorStyle,
-                                                      editorStrut: editorStrut,
-                                                      isWrap: isWrap,
-                                                      wrapMaxWidth:
-                                                          wrapMaxWidth,
-                                                    ),
-                                                  Expanded(
-                                                    child: SingleChildScrollView(
-                                                      scrollDirection:
-                                                          Axis.horizontal,
-                                                      physics: isWrap
-                                                          ? const NeverScrollableScrollPhysics()
-                                                          : const ClampingScrollPhysics(),
-                                                      child: SizedBox(
-                                                        width: isWrap
-                                                            ? viewportWidth
-                                                            : contentWidth,
-                                                        child: TextField(
-                                                          key: const Key(
-                                                            'note-editor-body',
+                                                    return Row(
+                                                      crossAxisAlignment:
+                                                          CrossAxisAlignment
+                                                              .stretch,
+                                                      children: [
+                                                        if (showGutter)
+                                                          _buildGutter(
+                                                            theme: theme,
+                                                            lines: lines,
+                                                            gutterWidth:
+                                                                gutterWidth,
+                                                            editorStyle:
+                                                                editorStyle,
+                                                            editorStrut:
+                                                                editorStrut,
+                                                            isWrap: isWrap,
+                                                            wrapMaxWidth:
+                                                                wrapMaxWidth,
                                                           ),
-                                                          controller: _body,
-                                                          focusNode:
-                                                              _editorFocusNode,
-                                                          scrollController:
-                                                              _editorScrollController,
-                                                          undoController:
-                                                              _undoController,
-                                                          autofocus:
-                                                              widget.item ==
-                                                              null,
-                                                          expands: true,
-                                                          minLines: null,
-                                                          maxLines: null,
-                                                          maxLength:
-                                                              LocalItemRepository
-                                                                  .maxBodyLength,
-                                                          textAlignVertical:
-                                                              TextAlignVertical
-                                                                  .top,
-                                                          textAlign: widget
-                                                              .appearance
-                                                              .settings
-                                                              .alignment
-                                                              .textAlign,
-                                                          style: editorStyle,
-                                                          strutStyle:
-                                                              editorStrut,
-                                                          onChanged: (_) =>
-                                                              setState(
-                                                                () => _error =
-                                                                    null,
-                                                              ),
-                                                          decoration:
-                                                              const InputDecoration(
-                                                                filled: false,
-                                                                contentPadding:
-                                                                    EdgeInsets.symmetric(
-                                                                      horizontal:
-                                                                          12,
-                                                                      vertical:
-                                                                          12,
+                                                        Expanded(
+                                                          child: SingleChildScrollView(
+                                                            scrollDirection:
+                                                                Axis.horizontal,
+                                                            physics: isWrap
+                                                                ? const NeverScrollableScrollPhysics()
+                                                                : const ClampingScrollPhysics(),
+                                                            child: SizedBox(
+                                                              width: isWrap
+                                                                  ? viewportWidth
+                                                                  : contentWidth,
+                                                              child: TextField(
+                                                                key: const Key(
+                                                                  'note-editor-body',
+                                                                ),
+                                                                controller:
+                                                                    _body,
+                                                                focusNode:
+                                                                    _editorFocusNode,
+                                                                scrollController:
+                                                                    _editorScrollController,
+                                                                undoController:
+                                                                    _undoController,
+                                                                autofocus:
+                                                                    false,
+                                                                expands: true,
+                                                                minLines: null,
+                                                                maxLines: null,
+                                                                maxLength:
+                                                                    LocalItemRepository
+                                                                        .maxBodyLength,
+                                                                textAlignVertical:
+                                                                    TextAlignVertical
+                                                                        .top,
+                                                                textAlign: widget
+                                                                    .appearance
+                                                                    .settings
+                                                                    .alignment
+                                                                    .textAlign,
+                                                                style:
+                                                                    editorStyle,
+                                                                strutStyle:
+                                                                    editorStrut,
+                                                                onChanged: (_) =>
+                                                                    setState(
+                                                                      () => _error =
+                                                                          null,
                                                                     ),
-                                                                hintText: 'Write your note…',
-                                                                border:
-                                                                    InputBorder
-                                                                        .none,
-                                                                enabledBorder:
-                                                                    InputBorder
-                                                                        .none,
-                                                                focusedBorder:
-                                                                    InputBorder
-                                                                        .none,
-                                                                counterText: '',
+                                                                decoration: const InputDecoration(
+                                                                  filled: false,
+                                                                  contentPadding:
+                                                                      EdgeInsets.symmetric(
+                                                                        horizontal:
+                                                                            12,
+                                                                        vertical:
+                                                                            12,
+                                                                      ),
+                                                                  hintText: 'Write your note…',
+                                                                  border:
+                                                                      InputBorder
+                                                                          .none,
+                                                                  enabledBorder:
+                                                                      InputBorder
+                                                                          .none,
+                                                                  focusedBorder:
+                                                                      InputBorder
+                                                                          .none,
+                                                                  counterText:
+                                                                      '',
+                                                                ),
                                                               ),
+                                                            ),
+                                                          ),
                                                         ),
-                                                      ),
-                                                    ),
+                                                      ],
+                                                    );
+                                                  },
+                                                ),
+                                                NoteMarkdownPreview(
+                                                  key: const Key(
+                                                    'note-markdown-preview',
                                                   ),
-                                                ],
-                                              );
-                                            },
-                                          ),
-                                          NoteMarkdownPreview(
-                                            key: const Key(
-                                              'note-markdown-preview',
+                                                  markdown: _body.text,
+                                                  textAlign: widget
+                                                      .appearance
+                                                      .settings
+                                                      .alignment
+                                                      .textAlign,
+                                                  onToggleTaskLine:
+                                                      _toggleMarkdownTaskLine,
+                                                ),
+                                              ],
                                             ),
-                                            markdown: _body.text,
-                                            textAlign: widget
-                                                .appearance
-                                                .settings
-                                                .alignment
-                                                .textAlign,
-                                            onToggleTaskLine:
-                                                _toggleMarkdownTaskLine,
-                                          ),
-                                        ],
-                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                           ],

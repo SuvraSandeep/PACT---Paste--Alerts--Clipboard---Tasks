@@ -21,6 +21,7 @@ class WebProposal {
     required this.createdAt,
     this.noteId,
     this.folderName,
+    this.title,
   });
 
   final String id;
@@ -30,6 +31,9 @@ class WebProposal {
   final String kind;
   final String? noteId;
   final String? folderName;
+
+  /// The note name typed in PACT Web. Blank means PACT picks one.
+  final String? title;
   final String body;
   final DateTime createdAt;
 }
@@ -141,7 +145,11 @@ class WebSyncController extends ChangeNotifier {
           var highestSeq = session.lastBrowserSeq;
           for (final cmd in commands) {
             if (cmd.sequence > highestSeq) highestSeq = cmd.sequence;
-            await _dispatchCommand(session, cmd);
+            // One failing command must not block the ones after it: an
+            // unacknowledged frame would be fetched and fail again forever.
+            try {
+              await _dispatchCommand(session, cmd);
+            } catch (_) {}
           }
           if (highestSeq > session.lastBrowserSeq) {
             session.lastBrowserSeq = highestSeq;
@@ -187,9 +195,31 @@ class WebSyncController extends ChangeNotifier {
       }
       if (kind == 'clipboard_get' && onClipboardPullRequested != null) {
         await onClipboardPullRequested!(session);
-      } else if (kind == 'clipboard_push' && onClipboardPushReceived != null) {
+      } else if (kind == 'clipboard_push') {
         final text = payload['text'] as String? ?? '';
-        await onClipboardPushReceived!(session, text);
+        final handler = onClipboardPushReceived;
+        var ok = false;
+        String? problem;
+        if (text.isEmpty) {
+          problem = 'Nothing to copy: the text was empty.';
+        } else if (handler == null) {
+          problem = 'Open PACT on your device, then send again.';
+        } else {
+          try {
+            await handler(session, text);
+            ok = true;
+          } catch (_) {
+            problem = 'Your device could not update its clipboard.';
+          }
+        }
+        try {
+          await relayClient.pushClipboardAck(
+            session.prepared,
+            ok: ok,
+            chars: text.length,
+            message: problem,
+          );
+        } catch (_) {}
       }
       return;
     }
@@ -202,12 +232,18 @@ class WebSyncController extends ChangeNotifier {
         kind: kind,
         noteId: payload['id'] as String?,
         folderName: payload['folderName'] as String?,
+        title: payload['title'] as String?,
         body: payload['body'] as String? ?? '',
         createdAt: DateTime.now(),
       );
       if (session.accessMode == WebAccessMode.admin &&
           onAdminProposal != null) {
-        final msg = await onAdminProposal!(session, proposal);
+        String msg;
+        try {
+          msg = await onAdminProposal!(session, proposal);
+        } catch (e) {
+          msg = 'Could not save: ${_reason(e)}';
+        }
         await relayClient.pushProposalNotice(session.prepared, msg);
       } else {
         _pendingProposals.removeWhere((p) => p.id == proposal.id);
@@ -215,6 +251,15 @@ class WebSyncController extends ChangeNotifier {
         notifyListeners();
       }
     }
+  }
+
+  static String _reason(Object error) {
+    final text = error is StateError
+        ? error.message
+        : error is ArgumentError
+        ? '${error.message}'
+        : '$error';
+    return text.length > 160 ? '${text.substring(0, 160)}…' : text;
   }
 
   void _ensureTimer() {
