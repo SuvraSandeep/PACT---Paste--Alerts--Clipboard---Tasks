@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#06090D">
   <meta name="description" content="PACT Web: open the notes you choose from PACT, Personal Archive &amp; Collaboration Tool, in any browser. End-to-end encrypted and approved on your own device.">
@@ -41,7 +41,8 @@
         <p class="lead"><strong>What is PACT?</strong> PACT is an offline-first archive app for <strong>Android</strong> and <strong>Windows</strong> that keeps notes, folders, to-do lists, OCR scans, and locked private folders on your own hardware. <strong>PACT Web</strong> (this page) is its optional, end-to-end encrypted companion workspace—pair a browser with your device to read, edit, or share clipboard text with explicit approval.</p>
         <div class="hero-actions" aria-label="Download latest PACT apps">
           <a class="btn primary" href="/download/android"><span class="ico i-download" aria-hidden="true"></span><span>Download Android APK (v16.6.0)</span></a>
-          <a class="btn outline" href="/download/windows"><span class="ico i-download" aria-hidden="true"></span><span>Download Windows App (v16.6.0 .exe ZIP)</span></a>
+          <a class="btn outline" href="/download/windows"><span class="ico i-download" aria-hidden="true"></span><span>Download Windows (.exe ZIP)</span></a>
+          <a class="btn ghost only-mobile-pair" href="#pair-card"><span class="ico i-qr" aria-hidden="true"></span><span>Pair via QR / Code</span></a>
         </div>
         <ul class="features">
           <li><span class="feature-ico"><span class="ico i-lock" aria-hidden="true"></span></span><span><strong>Zero-cloud, end-to-end encrypted web sync.</strong> Notes live on your devices; paired browsers encrypt with X25519 + AES-GCM and never see locked private folders, photos, or deleted items.</span></li>
@@ -55,7 +56,7 @@
         </ol>
       </section>
 
-      <section class="pair-card" aria-label="Connect this browser to PACT">
+      <section id="pair-card" class="pair-card" aria-label="Connect this browser to PACT">
         <div class="status-line">
           <span id="status-dot" class="status-dot" aria-hidden="true"></span>
           <strong id="status" role="status" aria-live="polite">Creating a request…</strong>

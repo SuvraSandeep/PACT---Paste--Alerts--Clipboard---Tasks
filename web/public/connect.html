@@ -2,17 +2,22 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#06090D">
   <title>PACT Web · Scan inside PACT</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
   <link rel="stylesheet" href="/app.css">
 </head>
 <body>
   <main class="page">
     <header class="top">
       <a class="brand" href="/" aria-label="PACT Web home">
-        <span class="mark" aria-hidden="true"></span>
-        <span>PACT <em>Web</em></span>
+        <img class="brand-mark" src="/favicon.svg" alt="" width="34" height="34">
+        <span class="brand-text">
+          <span class="brand-name">PACT <span class="brand-web">Web</span></span>
+          <span class="brand-full">Personal Archive &amp; Collaboration Tool</span>
+        </span>
       </a>
       <span class="pill">QR endpoint</span>
     </header>
@@ -21,10 +26,10 @@
       <p>If your phone opened this page instead of PACT, open the <strong>PACT</strong> app to approve the browser request:</p>
       <ol class="steps-list">
         <li>Open <strong>PACT</strong> on your phone or desktop.</li>
-        <li>Go to <strong>Devices</strong> → <strong>PACT Web (Sync notes to browser)</strong>.</li>
+        <li>Go to <strong>Devices &amp; Web Sync</strong> → <strong>Web Sync</strong>.</li>
         <li>Type the <strong>6-character code</strong> shown in the other browser.</li>
       </ol>
-      <p><a href="/">Open a new browser pairing screen</a></p>
+      <p><a class="btn primary" href="/">Open a new browser pairing screen</a></p>
     </section>
   </main>
 </body>
