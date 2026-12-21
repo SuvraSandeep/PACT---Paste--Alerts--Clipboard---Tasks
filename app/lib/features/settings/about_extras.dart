@@ -67,6 +67,21 @@ const deadBugs = <DeadBug>[
 /// One honest line per release.
 const releaseTaglines = <(String, String, String)>[
   (
+    '16.6',
+    'The browser stopped dressing like a form and started dressing like PACT.',
+    'PACT Web looks like the app after you connect, and clipboard text reaches the phone with a receipt.',
+  ),
+  (
+    '16.5',
+    'Every note got a name. Even the ones that did not ask for one.',
+    'Note names at the top of the note, with an automatic name from the first line.',
+  ),
+  (
+    '16.4',
+    'Notes got a title, and text scanning got its constructors back.',
+    'Keep-style title field and a release-build fix for Scan for text.',
+  ),
+  (
     '16.3',
     'The one where photos got names, and a bouncer.',
     'Photos become notes with unique names, editing tools, PDF export and photo backup.',
@@ -133,7 +148,7 @@ const knownIssues = <(String, String)>[
     'The Store submission is not certified.',
   ),
   (
-    'v16.4 has not been on a real phone. It is an optimist.',
+    'v16.6 has not been on a real phone. It is an optimist.',
     'This version has not passed physical device tests.',
   ),
   (

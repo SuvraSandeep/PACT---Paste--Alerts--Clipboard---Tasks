@@ -11,12 +11,14 @@ const assets = new Map([
   ['/app.css', ['app.css', 'text/css; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
   ['/about.js', ['about.js', 'text/javascript; charset=utf-8']],
+  ['/about-data.js', ['about-data.js', 'text/javascript; charset=utf-8']],
+  ['/favicon.svg', ['favicon.svg', 'image/svg+xml']],
   ['/android-download-qr.svg', ['android-download-qr.svg', 'image/svg+xml']],
   ['/windows-download-qr.svg', ['windows-download-qr.svg', 'image/svg+xml']],
 ]);
 const downloads = new Map([
-  ['/download/android', 'https://github.com/SuvraSandeep/PACT-Personal-Archive-Collaboration-Tool/releases/download/v16.4.0-preview.1/PACT-Android-v16.4.0-preview.1-signed.apk'],
-  ['/download/windows', 'https://github.com/SuvraSandeep/PACT-Personal-Archive-Collaboration-Tool/releases/download/v16.4.0-preview.1/PACT-Windows-v16.4.0-preview.1-unsigned.zip'],
+  ['/download/android', 'https://github.com/SuvraSandeep/PACT-Personal-Archive-Collaboration-Tool/releases/download/v16.6.0-preview.1/PACT-Android-v16.6.0-preview.1-signed.apk'],
+  ['/download/windows', 'https://github.com/SuvraSandeep/PACT-Personal-Archive-Collaboration-Tool/releases/download/v16.6.0-preview.1/PACT-Windows-v16.6.0-preview.1-unsigned.zip'],
 ]);
 const twoMinutes = 120_000;
 const minute = 60_000;

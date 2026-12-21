@@ -4243,6 +4243,27 @@ class LocalItemRepository implements ItemStore {
     }
   }
 
+  /// A topic name based on [base] that no active topic uses yet, in any
+  /// folder: [base] itself, or "base (2)", "base (3)" and so on. Used for the
+  /// automatic name of a note saved without one.
+  Future<String> availableTopicName(String base) async {
+    var clean = base.replaceAll(RegExp(r'[\x00-\x1F\x7F]'), ' ').trim();
+    if (clean.isEmpty) clean = 'Note';
+    if (clean.length > 54) clean = clean.substring(0, 54).trim();
+    final rows = await _database.query(
+      'collections',
+      columns: ['name_key'],
+      where: "kind = 'topic' AND deleted_at IS NULL",
+    );
+    final taken = {for (final row in rows) row['name_key'] as String};
+    if (!taken.contains(clean.toLowerCase())) return clean;
+    for (var number = 2; number < 1000; number++) {
+      final candidate = '$clean ($number)';
+      if (!taken.contains(candidate.toLowerCase())) return candidate;
+    }
+    return '$clean (${_newId().substring(0, 6)})';
+  }
+
   static String _collectionName(String name) {
     final clean = name.trim();
     if (clean.isEmpty ||

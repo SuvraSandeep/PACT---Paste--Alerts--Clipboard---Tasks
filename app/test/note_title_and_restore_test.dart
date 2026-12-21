@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:pact/data/local_item_repository.dart';
 import 'package:pact/features/inbox/document_capture_service.dart';
 import 'package:pact/features/inbox/note_editor_page.dart';
+import 'package:pact/features/inbox/note_title.dart';
 import 'package:pact/features/inbox/txt_file_service.dart';
 import 'package:pact/settings/appearance_settings.dart';
 
@@ -329,5 +330,91 @@ void main() {
       const FileSystemException('missing', '/fake/path.image'),
     );
     expect(file.userMessage, isNot(contains('/fake/path')));
+  });
+  testWidgets(
+    'a note without a name gets one from its first line, never a shared one',
+    (tester) async {
+      tester.view.physicalSize = const Size(1000, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.runAsync(() async {
+        final repo = await _openRepository();
+        final appearance = AppearanceController(_MemoryAppearanceStore());
+        await appearance.load();
+        try {
+          for (var i = 0; i < 2; i++) {
+            bool? closedWith;
+            await tester.pumpWidget(const SizedBox.shrink());
+            await _pumpFrames(tester, 2);
+            await _openEditor(tester, repo, appearance, (v) => closedWith = v);
+            // A new note starts with the cursor in its name.
+            final name = tester.widget<TextField>(
+              find.byKey(const Key('note-editor-topic-name')),
+            );
+            expect(name.focusNode!.hasFocus, isTrue);
+            await tester.enterText(
+              find.byKey(const Key('note-editor-body')),
+              '# Fake groceries\nmilk and bread',
+            );
+            await _pumpFrames(tester, 2);
+            // The automatic name is shown before saving.
+            expect(find.text('Fake groceries'), findsOneWidget);
+            expect(
+              find.text('Automatic name. Type to change it.'),
+              findsOneWidget,
+            );
+            await tester.tap(find.text('Save'));
+            await _pumpUntil(tester, () => closedWith != null);
+            expect(closedWith, isTrue);
+            await _pumpUntil(
+              tester,
+              () =>
+                  find.byKey(const Key('note-editor-body')).evaluate().isEmpty,
+            );
+          }
+          final names = (await repo.listCollections('topic'))
+              .map((t) => t.name)
+              .toSet();
+          expect(names, {'Fake groceries', 'Fake groceries (2)'});
+          final notes = await repo.listItems();
+          expect(notes.every((n) => n.topicIds.length == 1), isTrue);
+          expect(notes.first.topicIds, isNot(notes.last.topicIds));
+        } finally {
+          await repo.close();
+        }
+      });
+    },
+  );
+
+  test('automatic names read like names', () {
+    final day = DateTime(2026, 12, 20);
+    expect(defaultNoteTitle('# Plan\nmore', now: day), 'Plan');
+    expect(defaultNoteTitle('- [ ] buy milk', now: day), 'buy milk');
+    expect(defaultNoteTitle('```\ncode', now: day), 'code');
+    expect(defaultNoteTitle('   \n***', now: day), 'Note 20 Dec 2026');
+    expect(
+      defaultNoteTitle('[ ] milk', todo: true, now: day),
+      'To-do list 20 Dec 2026',
+    );
+    final long = defaultNoteTitle(
+      'This fake first line is much longer than any sensible note name',
+      now: day,
+    );
+    expect(long.length, lessThanOrEqualTo(autoTitleMaxLength));
+    expect(long.endsWith(' '), isFalse);
+  });
+
+  test('available topic names skip names already in use', () async {
+    final repo = await _openRepository();
+    try {
+      expect(await repo.availableTopicName('Ideas (fake)'), 'Ideas (fake)');
+      await repo.createCollection('topic', 'Ideas (fake)');
+      expect(await repo.availableTopicName('ideas (FAKE)'), 'ideas (FAKE) (2)');
+      expect(await repo.availableTopicName('   '), 'Note');
+    } finally {
+      await repo.close();
+    }
   });
 }

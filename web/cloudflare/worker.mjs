@@ -1006,8 +1006,8 @@ export default {
       return reply(404, { error: 'Not found.' });
     }
     const downloads = {
-      '/download/android': 'https://github.com/SuvraSandeep/PACT-Personal-Archive-Collaboration-Tool/releases/download/v16.4.0-preview.1/PACT-Android-v16.4.0-preview.1-signed.apk',
-      '/download/windows': 'https://github.com/SuvraSandeep/PACT-Personal-Archive-Collaboration-Tool/releases/download/v16.4.0-preview.1/PACT-Windows-v16.4.0-preview.1-unsigned.zip',
+      '/download/android': 'https://github.com/SuvraSandeep/PACT-Personal-Archive-Collaboration-Tool/releases/download/v16.6.0-preview.1/PACT-Android-v16.6.0-preview.1-signed.apk',
+      '/download/windows': 'https://github.com/SuvraSandeep/PACT-Personal-Archive-Collaboration-Tool/releases/download/v16.6.0-preview.1/PACT-Windows-v16.6.0-preview.1-unsigned.zip',
     };
     if (request.method === 'GET' && Object.hasOwn(downloads, url.pathname)) {
       return Response.redirect(downloads[url.pathname], 302);

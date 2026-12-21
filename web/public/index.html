@@ -4,33 +4,58 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="dark">
-  <title>PACT Web · Encrypted Notes Relay</title>
+  <meta name="theme-color" content="#06090D">
+  <meta name="description" content="PACT Web: open the notes you choose from PACT, Personal Archive &amp; Collaboration Tool, in any browser. End-to-end encrypted and approved on your own device.">
+  <title>PACT Web · Personal Archive &amp; Collaboration Tool</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="apple-touch-icon" href="/favicon.svg">
   <link rel="stylesheet" href="/app.css">
   <script type="module" src="/app.js"></script>
   <script type="module" src="/about.js"></script>
 </head>
 <body>
-  <main class="page">
-    <header class="top">
-      <a class="brand" href="/" aria-label="PACT Web home">
-        <span class="mark" aria-hidden="true"></span>
-        <span>PACT <em>Web</em></span>
+  <a class="skip-link" href="#main-content">Skip to content</a>
+
+  <!-- Before connecting: pair this browser with PACT. -->
+  <div id="pairing-panel" class="landing">
+    <header class="landing-top">
+      <a class="brand" href="/" aria-label="PACT Web, Personal Archive and Collaboration Tool, home">
+        <img class="brand-mark" src="/favicon.svg" alt="" width="34" height="34">
+        <span class="brand-text">
+          <span class="brand-name">PACT <span class="brand-web">Web</span></span>
+          <span class="brand-full">Personal Archive &amp; Collaboration Tool</span>
+        </span>
       </a>
       <div class="top-right">
         <span id="conn-pill" class="pill" role="status" aria-live="polite">Starting…</span>
-        <button id="header-disconnect" class="secondary small" type="button" hidden>Disconnect</button>
-        <button id="open-about" class="secondary small" type="button" data-open-about aria-haspopup="dialog">About</button>
+        <button id="open-about" class="btn ghost small" type="button" data-open-about aria-haspopup="dialog">
+          <span class="ico i-info" aria-hidden="true"></span><span>About</span>
+        </button>
       </div>
     </header>
 
-    <section id="pairing-panel">
+    <main id="main-content" class="landing-main">
       <section class="hero" aria-labelledby="title">
-        <p class="eyebrow">Device-approved · End-to-end encrypted</p>
-        <h1 id="title">Sync your PACT notes here</h1>
-        <p>Scan this QR or enter the 6-character code inside your PACT app, compare the 12-digit Safety Code, and pick the notes, access level, or clipboard sync to share on this browser.</p>
+        <p class="eyebrow">PACT · Personal Archive &amp; Collaboration Tool · v16.6.0</p>
+        <h1 id="title">Local-first notes, tasks &amp; synced clipboard</h1>
+        <p class="lead"><strong>What is PACT?</strong> PACT is an offline-first archive app for <strong>Android</strong> and <strong>Windows</strong> that keeps notes, folders, to-do lists, OCR scans, and locked private folders on your own hardware. <strong>PACT Web</strong> (this page) is its optional, end-to-end encrypted companion workspace—pair a browser with your device to read, edit, or share clipboard text with explicit approval.</p>
+        <div class="hero-actions" aria-label="Download latest PACT apps">
+          <a class="btn primary" href="/download/android"><span class="ico i-download" aria-hidden="true"></span><span>Download Android APK (v16.6.0)</span></a>
+          <a class="btn outline" href="/download/windows"><span class="ico i-download" aria-hidden="true"></span><span>Download Windows App (v16.6.0 .exe ZIP)</span></a>
+        </div>
+        <ul class="features">
+          <li><span class="feature-ico"><span class="ico i-lock" aria-hidden="true"></span></span><span><strong>Zero-cloud, end-to-end encrypted web sync.</strong> Notes live on your devices; paired browsers encrypt with X25519 + AES-GCM and never see locked private folders, photos, or deleted items.</span></li>
+          <li><span class="feature-ico"><span class="ico i-check" aria-hidden="true"></span></span><span><strong>Granular device permissions.</strong> Match a 12-digit Safety Code and grant Read-only, Review &amp; Save, Admin, or Clipboard-only access for each browser session.</span></li>
+          <li><span class="feature-ico"><span class="ico i-paste" aria-hidden="true"></span></span><span><strong>Shared clipboard &amp; local sync.</strong> Push clipboard text to or from your phone with delivery receipts, capture OCR text, manage to-dos, and sync locally over Wi-Fi.</span></li>
+        </ul>
+        <ol class="steps">
+          <li><strong>Install &amp; open PACT</strong> on Android or Windows (above or via the QR downloads below), then open <em>Devices &amp; Web Sync → Web Sync</em>.</li>
+          <li><strong>Scan the QR</strong> or type the 6-character code.</li>
+          <li><strong>Match the Safety Code</strong>, pick what folders or clipboard access to share, and approve to load the full workspace right here.</li>
+        </ol>
       </section>
 
-      <section class="panel" aria-label="Pair browser with PACT">
+      <section class="pair-card" aria-label="Connect this browser to PACT">
         <div class="status-line">
           <span id="status-dot" class="status-dot" aria-hidden="true"></span>
           <strong id="status" role="status" aria-live="polite">Creating a request…</strong>
@@ -38,21 +63,20 @@
 
         <div id="qr-section">
           <div class="qr-frame">
-            <img id="qr" alt="PACT browser pairing QR code" hidden>
+            <img id="qr" alt="QR code to connect this browser to PACT" hidden>
             <div id="qr-placeholder" class="placeholder">Preparing secure key…</div>
           </div>
-
           <div id="short-code-box" class="code-box" hidden>
-            <span class="code-label">Or enter code in PACT → Devices → Web Sync</span>
+            <span class="code-label">Or enter this code in PACT → Devices &amp; Web Sync → Web Sync</span>
             <div class="code-row">
-              <strong id="short-code" class="short-code" aria-label="Six character pairing code">------</strong>
-              <button id="copy-code" class="secondary small" type="button">Copy code</button>
+              <strong id="short-code" class="short-code" aria-label="Six character connection code">------</strong>
+              <button id="copy-code" class="btn ghost small" type="button"><span class="ico i-copy" aria-hidden="true"></span><span>Copy</span></button>
             </div>
           </div>
         </div>
 
         <div id="safety-box" class="safety-box" hidden>
-          <p class="safety-title">Confirm this Safety Code on your PACT device</p>
+          <p class="safety-title">Check this Safety Code on your PACT device</p>
           <strong id="safety-code" class="safety-code" aria-label="12-digit safety code">000 000 000 000</strong>
           <p class="safety-hint">Approve in PACT only if all 12 digits match exactly.</p>
         </div>
@@ -61,98 +85,181 @@
         <p id="origin" class="origin"></p>
 
         <div class="actions">
-          <button id="new-code" type="button">New QR / code</button>
-          <button id="cancel" class="secondary" type="button" disabled>Cancel</button>
+          <button id="new-code" class="btn primary" type="button"><span class="ico i-refresh" aria-hidden="true"></span><span>New code</span></button>
+          <button id="cancel" class="btn ghost" type="button" disabled>Cancel</button>
         </div>
-
         <p id="message" class="message" role="status" aria-live="polite"></p>
       </section>
+    </main>
 
-      <aside class="notice">
-        <strong>Encrypted &amp; device-controlled by design</strong>
-        <p>After approval, this browser tab keeps its session key and approved scope in temporary tab storage so a refresh can reconnect. Disconnect wipes them immediately; the relay expires sessions when inactive. The Recycle Bin, locked Private Folders, and photo files are never sent to PACT Web.</p>
-      </aside>
+    <section class="landing-info" aria-label="Privacy and downloads">
+      <div class="info-card">
+        <h2><span class="ico i-lock" aria-hidden="true"></span> Private by design</h2>
+        <p>After you approve, this tab keeps its session key and the approved notes in temporary tab storage so a refresh can reconnect. <strong>Disconnect</strong> wipes them at once, and the relay ends idle sessions on its own. The Recycle Bin, locked private folders and photo files are never sent to PACT Web.</p>
+      </div>
+      <div class="info-card downloads" aria-labelledby="downloads-title">
+        <h2 id="downloads-title"><span class="ico i-download" aria-hidden="true"></span> Get PACT v16.6.0 for Android &amp; Windows</h2>
+        <p>Install the native app to store notes locally and pair browsers directly from your phone or PC. Every click or scan below pulls the latest release binary.</p>
+        <div class="download-grid">
+          <a class="download" href="/download/android"><img src="/android-download-qr.svg" alt="QR code for the Android download"><span>Android APK · v16.6.0</span><span class="download-sub">Signed direct-install APK</span></a>
+          <a class="download" href="/download/windows"><img src="/windows-download-qr.svg" alt="QR code for the Windows download"><span>Windows App · v16.6.0</span><span class="download-sub">Portable .exe ZIP package</span></a>
+        </div>
+        <p class="hint">Android APK keeps the same signing key for in-place updates. Windows preview ZIP contains unsigned <code>pact.exe</code>, so Windows SmartScreen may ask before opening.</p>
+      </div>
     </section>
 
-    <section id="notes-panel" hidden aria-label="Synced PACT notes">
-      <div class="scope-card">
-        <div class="scope-top">
-          <div class="badges">
-            <span id="scope-badge" class="badge primary">All active notes</span>
-            <span id="access-badge" class="badge muted">Read-only</span>
+    <footer class="landing-foot">
+      <span>PACT · Personal Archive &amp; Collaboration Tool</span>
+      <button class="link-button" type="button" data-open-about aria-haspopup="dialog">About PACT</button>
+    </footer>
+  </div>
+
+  <!-- After connecting: the same layout as the PACT app. -->
+  <div id="notes-panel" class="shell" hidden>
+    <div id="scrim" class="scrim" hidden></div>
+    <aside id="sidebar" class="sidebar" aria-label="PACT navigation">
+      <div class="side-head">
+        <a class="brand small" href="/" aria-label="PACT Web home">
+          <img class="brand-mark" src="/favicon.svg" alt="" width="26" height="26">
+          <span class="brand-name">PACT</span>
+        </a>
+        <button id="sidebar-close" class="icon-btn only-narrow" type="button" aria-label="Close menu"><span class="ico i-close" aria-hidden="true"></span></button>
+      </div>
+
+      <div id="compose-box" class="side-compose" hidden>
+        <button id="new-note-btn" class="btn primary grow" type="button"><span class="ico i-add" aria-hidden="true"></span><span>New Note</span></button>
+        <button id="paste-note-btn" class="btn outline" type="button" title="New note from this computer's clipboard"><span class="ico i-paste" aria-hidden="true"></span><span>Paste</span></button>
+      </div>
+
+      <nav class="side-nav" aria-label="Notes">
+        <div id="notes-group">
+          <p class="group-title">NOTES</p>
+          <button id="nav-all" class="nav-row" type="button" data-view="all"><span class="ico i-inbox" aria-hidden="true"></span><span class="nav-label">All notes</span><span id="count-all" class="nav-count"></span></button>
+          <button id="nav-pinned" class="nav-row" type="button" data-view="pinned"><span class="ico i-pin" aria-hidden="true"></span><span class="nav-label">Pinned</span><span id="count-pinned" class="nav-count"></span></button>
+          <button id="nav-code" class="nav-row" type="button" data-view="code"><span class="ico i-code" aria-hidden="true"></span><span class="nav-label">#code</span><span id="count-code" class="nav-count"></span></button>
+          <div class="side-divider"></div>
+          <p class="group-title">FOLDERS</p>
+          <div id="folder-list" class="folder-list"></div>
+          <div class="side-divider"></div>
+          <p class="group-title">SPACES</p>
+          <button id="nav-todo" class="nav-row" type="button" data-view="todo"><span class="ico i-checklist" aria-hidden="true"></span><span class="nav-label">To-Do</span><span id="count-todo" class="nav-count"></span></button>
+        </div>
+        <button id="nav-clipboard" class="nav-row" type="button" data-view="clipboard" hidden><span class="ico i-paste" aria-hidden="true"></span><span class="nav-label">Clipboard</span><span class="live-dot" aria-hidden="true"></span></button>
+      </nav>
+
+      <div class="side-foot">
+        <div class="session-card" aria-label="This browser session">
+          <div class="session-badges">
+            <span id="access-badge" class="badge">Read-only</span>
             <span id="copy-policy-badge" class="badge muted">Copy blocked</span>
           </div>
-          <span id="transport-badge" class="transport-badge">Live relay</span>
+          <p class="session-line"><span class="ico i-public small" aria-hidden="true"></span><span id="scope-badge">All active notes</span></p>
+          <p id="verify-badge" class="session-line dim" role="status" aria-live="polite">Waiting for approval details…</p>
+          <p id="transport-badge" class="session-line dim">Live link</p>
         </div>
+        <button class="nav-row" type="button" data-open-about aria-haspopup="dialog"><span class="ico i-info" aria-hidden="true"></span><span class="nav-label">About PACT</span></button>
+        <button id="disconnect-btn" class="nav-row danger" type="button"><span class="ico i-logout" aria-hidden="true"></span><span class="nav-label">Disconnect &amp; wipe</span></button>
+      </div>
+    </aside>
 
-        <div class="scope-verify">
-          <strong id="verify-badge" role="status" aria-live="polite">Waiting for approval details…</strong>
-          <span id="session-count" class="count-label"></span>
+    <div class="workspace">
+      <header class="topbar">
+        <button id="menu-btn" class="icon-btn only-narrow" type="button" aria-label="Open menu" aria-controls="sidebar"><span class="ico i-menu" aria-hidden="true"></span></button>
+        <div class="top-title">
+          <h1 id="view-title">All notes</h1>
+          <span id="view-count" class="count-pill">0</span>
         </div>
-
-        <div class="toolbar">
-          <input id="search-input" type="search" placeholder="Filter synced notes…" aria-label="Filter synced notes" autocomplete="off">
-          <button id="refresh-btn" class="secondary" type="button">Refresh</button>
-          <button id="disconnect-btn" class="danger" type="button">Disconnect &amp; wipe</button>
-        </div>
+        <span id="live-chip" class="live-chip" role="status" aria-live="polite"><span class="ico i-public small" aria-hidden="true"></span><span id="live-chip-text">Connected</span></span>
+        <label class="search only-wide">
+          <span class="ico i-search" aria-hidden="true"></span>
+          <input id="search-input" type="search" placeholder="Search notes…" aria-label="Search notes" autocomplete="off">
+        </label>
+        <button id="view-toggle" class="icon-btn" type="button" aria-label="Show grid" title="Show grid"><span id="view-toggle-ico" class="ico i-grid" aria-hidden="true"></span></button>
+        <button id="refresh-btn" class="icon-btn" type="button" aria-label="Refresh from device" title="Refresh from device"><span class="ico i-refresh" aria-hidden="true"></span></button>
+        <button id="header-disconnect" class="icon-btn" type="button" aria-label="Disconnect and wipe" title="Disconnect and wipe" hidden><span class="ico i-logout" aria-hidden="true"></span></button>
+      </header>
+      <div class="mobile-search only-narrow">
+        <label class="search">
+          <span class="ico i-search" aria-hidden="true"></span>
+          <input id="search-input-mobile" type="search" placeholder="Search notes…" aria-label="Search notes" autocomplete="off">
+        </label>
       </div>
 
-      <section id="clipboard-box" class="subcard" hidden aria-label="Live clipboard sync">
-        <div class="subcard-head">
-          <div>
-            <strong>Shared Clipboard</strong>
-            <p id="clipboard-status" class="subcard-hint">Pull the device clipboard or push text back to your connected device.</p>
+      <main class="content" id="workspace-main">
+        <p id="access-banner" class="access-banner" role="note"></p>
+        <p id="notes-status" class="notes-status" role="status" aria-live="polite" hidden></p>
+
+        <section id="clipboard-box" class="clip-view" hidden aria-labelledby="clipboard-heading">
+          <div class="clip-card">
+            <div class="clip-head">
+              <span class="clip-ico"><span class="ico i-paste" aria-hidden="true"></span></span>
+              <div>
+                <h2 id="clipboard-heading">Shared clipboard</h2>
+                <p class="hint">Send text from this computer to your device's clipboard, or get your device's clipboard here.</p>
+              </div>
+            </div>
+            <label class="field-label" for="clipboard-input">Text</label>
+            <textarea id="clipboard-input" rows="6" placeholder="Type or paste text here (Ctrl+V), then Send to device…"></textarea>
+            <div class="clip-actions">
+              <button id="clipboard-push" class="btn primary" type="button"><span class="ico i-send" aria-hidden="true"></span><span>Send to device</span></button>
+              <button id="clipboard-paste" class="btn outline" type="button"><span class="ico i-paste" aria-hidden="true"></span><span>Paste from this computer</span></button>
+              <button id="clipboard-pull" class="btn outline" type="button"><span class="ico i-download" aria-hidden="true"></span><span>Get device clipboard</span></button>
+              <button id="clipboard-copy" class="btn ghost" type="button"><span class="ico i-copy" aria-hidden="true"></span><span>Copy here</span></button>
+            </div>
+            <p id="clipboard-status" class="clip-status" role="status" aria-live="polite">Nothing sent yet.</p>
+            <label class="toggle-inline">
+              <input id="clipboard-auto" type="checkbox">
+              <span>When I come back to this tab, send this computer's clipboard to the device</span>
+            </label>
           </div>
-          <label class="toggle-inline">
-            <input id="clipboard-auto" type="checkbox">
-            <span>Auto-sync when tab focused</span>
+        </section>
+
+        <section id="notes-view" aria-label="Notes">
+          <p id="section-label" class="section-label" hidden><span class="dot" aria-hidden="true"></span><span id="section-label-text">PINNED &amp; RECENT NOTES</span></p>
+          <div id="empty-notes" class="empty-state" hidden></div>
+          <div id="notes-list" class="notes-grid" role="list"></div>
+          <p id="session-count" class="list-foot"></p>
+        </section>
+      </main>
+
+      <button id="fab-new" class="fab" type="button" hidden><span class="ico i-add" aria-hidden="true"></span><span>New Note</span></button>
+    </div>
+
+    <!-- Note editor: the same layout as the app's note editor. -->
+    <div id="editor" class="editor" hidden role="dialog" aria-modal="true" aria-labelledby="compose-heading">
+      <header class="editor-bar">
+        <button id="compose-cancel" class="icon-btn" type="button" aria-label="Back to notes" title="Back to notes"><span class="ico i-back" aria-hidden="true"></span></button>
+        <h2 id="compose-heading">New note</h2>
+        <button id="editor-copy" class="icon-btn" type="button" aria-label="Copy note" title="Copy note" hidden><span class="ico i-copy" aria-hidden="true"></span></button>
+        <button id="compose-submit" class="btn text" type="button"><span class="ico i-check" aria-hidden="true"></span><span id="compose-submit-label">Save</span></button>
+      </header>
+      <div class="editor-body">
+        <div class="editor-chips">
+          <label class="folder-chip" title="Folder for this note">
+            <span class="ico i-folder small" aria-hidden="true"></span>
+            <input id="compose-folder" type="text" list="folder-options" placeholder="Inbox" aria-label="Folder" autocomplete="off" maxlength="60">
           </label>
+          <datalist id="folder-options"></datalist>
+          <span id="compose-mode" class="badge muted"></span>
         </div>
-        <textarea id="clipboard-input" rows="3" placeholder="Clipboard text from this tab or your paired PACT device…"></textarea>
-        <div class="subcard-actions">
-          <button id="clipboard-pull" class="secondary small" type="button">Get Device Clipboard</button>
-          <button id="clipboard-push" class="small" type="button">Send to Device</button>
-          <button id="clipboard-copy" class="secondary small" type="button">Copy to Tab Clipboard</button>
-        </div>
-      </section>
-
-      <section id="compose-box" class="subcard" hidden aria-label="Create or propose note">
-        <div class="subcard-head">
-          <div>
-            <strong id="compose-heading">Write back to PACT</strong>
-            <p id="compose-hint" class="subcard-hint">Changes are end-to-end encrypted and sent directly to your PACT device.</p>
+        <p id="compose-hint" class="hint"></p>
+        <p id="compose-error" class="form-error" role="alert" hidden></p>
+        <div class="editor-card">
+          <div class="name-field">
+            <label for="compose-title">Note name</label>
+            <div class="name-row">
+              <span class="ico i-edit" aria-hidden="true"></span>
+              <input id="compose-title" type="text" maxlength="60" placeholder="Title" autocomplete="off">
+            </div>
           </div>
-          <span id="compose-status" class="subcard-status" hidden></span>
+          <textarea id="compose-body" placeholder="Write your note." aria-label="Note"></textarea>
         </div>
-        <div class="compose-grid">
-          <input id="compose-folder" type="text" placeholder="Folder name (optional, defaults to Inbox)" autocomplete="off">
-          <textarea id="compose-body" rows="3" placeholder="Write a note to send to PACT…"></textarea>
-        </div>
-        <div class="subcard-actions">
-          <button id="compose-submit" type="button">Send note</button>
-          <button id="compose-cancel" class="secondary small" type="button" hidden>Cancel edit</button>
-        </div>
-      </section>
-
-      <p id="notes-status" class="notes-status" role="status" aria-live="polite" hidden></p>
-      <div id="empty-notes" class="empty-state" hidden>No notes to show yet.</div>
-      <div id="notes-list" class="notes-grid" role="list"></div>
-    </section>
-
-    <footer>
-      PACT Web keeps approved notes in this tab until you disconnect or its session expires.
-      <br><button class="link-button" type="button" data-open-about aria-haspopup="dialog">About PACT Web</button>
-    </footer>
-    <section class="panel downloads" aria-labelledby="downloads-title">
-      <h2 id="downloads-title">Get the PACT app</h2>
-      <p>Install PACT on an Android phone or Windows computer to save items locally and approve a browser session here.</p>
-      <div class="download-grid">
-        <div><img src="/android-download-qr.svg" alt="QR code for the Android download"><p><a href="/download/android">Download for Android</a></p></div>
-        <div><img src="/windows-download-qr.svg" alt="QR code for the Windows download"><p><a href="/download/windows">Download for Windows</a></p></div>
+        <p id="compose-meta" class="editor-meta"></p>
       </div>
-      <p class="subcard-hint">The Windows preview is unsigned and may be blocked by your device's security policy.</p>
-    </section>
-  </main>
+    </div>
+  </div>
+
+  <p id="compose-status" class="toast" role="status" aria-live="polite" hidden></p>
 
   <dialog id="about-dialog" class="about-dialog" aria-labelledby="about-title">
     <div id="about-body"></div>

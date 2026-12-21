@@ -149,3 +149,13 @@ test('50 simultaneous pending browsers remain isolated', async () => {
   });
   assert.equal(rightToken.status, 200);
 });
+
+test('download endpoints redirect to the current public release assets', async () => {
+  const { origin } = await fixture();
+  const android = await fetch(`${origin}/download/android`, { redirect: 'manual' });
+  assert.equal(android.status, 302);
+  assert.match(android.headers.get('location'), /v16\.6\.0-preview\.1\/PACT-Android-v16\.6\.0-preview\.1-signed\.apk$/);
+  const windows = await fetch(`${origin}/download/windows`, { redirect: 'manual' });
+  assert.equal(windows.status, 302);
+  assert.match(windows.headers.get('location'), /v16\.6\.0-preview\.1\/PACT-Windows-v16\.6\.0-preview\.1-unsigned\.zip$/);
+});
